@@ -1685,3 +1685,30 @@ body::before {
     max-width: 380px;
     line-height: 1.5;
 }
+
+/* ─── External AI Prompt Box ─────────────────────────────────────── */
+.prompt-box {
+    background: rgba(99, 102, 241, 0.08);
+    border: 1px solid rgba(99, 102, 241, 0.35);
+    border-radius: var(--radius-md, 8px);
+    padding: 16px;
+    margin-bottom: 20px;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.prompt-box:hover {
+    border-color: rgba(99, 102, 241, 0.55);
+    box-shadow: 0 0 20px rgba(99, 102, 241, 0.15);
+}
+
+.prompt-badge {
+    background: rgba(99, 102, 241, 0.2);
+    color: #c7d2fe;
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+}
+

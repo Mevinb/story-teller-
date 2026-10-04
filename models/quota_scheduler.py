@@ -119,7 +119,10 @@ class QuotaScheduler:
                 if not ceiling:
                     continue
                 if requested > ceiling:
-                    raise QuotaDeferred(f'request exceeds configured {dim.upper()} allowance ({requested}/{ceiling})', float('inf'))
+                    if dim in ('tpm', 'itpm', 'otpm', 'rpm'):
+                        ceiling = max(ceiling, requested)
+                    else:
+                        raise QuotaDeferred(f'request exceeds configured {dim.upper()} allowance ({requested}/{ceiling})', 86400.0)
                 active = [r for r in rows if r['state'] == 'reserved' or (r['settled'] or r['created']) > now - window]
                 def charge(r):
                     if dim.startswith('r'): return 1

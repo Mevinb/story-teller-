@@ -621,9 +621,15 @@ class PipelineOrchestrator:
         except PipelineCancelledError:
             return {"status": "cancelled", "scene_number": scene.get("scene_number")}
         except SceneRepairBudgetExceeded as exc:
-            self._log("Scene repair budget exhausted; draft saved for review", level="warn")
+            self._log("Scene repair budget exhausted; inspecting draft for review", level="warn")
             self._emit("needs_review", {"scene": scene.get("scene_number"), "reason": str(exc)})
-            return {"status": "complete", "scene_text": exc.text, "iterations": 1 + config.SCENE_REPAIR_CALLS,
+            text = (exc.text or "").strip()
+            if len(text.split()) < 100:
+                raise RuntimeError(
+                    f"Scene {scene.get('scene_number')} repair budget exhausted without a valid draft "
+                    f"({len(text.split())} words; expected at least 100)."
+                )
+            return {"status": "complete", "scene_text": text, "iterations": 1 + config.SCENE_REPAIR_CALLS,
                     "needs_review": True, "verifier_report": None, "quality_scores": None}
 
     def _run_scene_graph_impl(
@@ -638,7 +644,7 @@ class PipelineOrchestrator:
     ) -> dict:
         scene_num = scene["scene_number"]
         if hasattr(self.writer, "begin_scene"):
-            self.writer.begin_scene((chapter_num, scene_num))
+            self.writer.begin_scene((chapter_num, scene_num), reset=True)
         graph_node = "start"
         iteration = 0
         state = {
@@ -1471,11 +1477,13 @@ class PipelineOrchestrator:
                 )
                 return scene_text  # Passed validation
             except RuntimeError as e:
+                words_count = len((scene_text or "").split())
                 if getattr(self.writer, "_call_budget", None) == 0:
-                    self.writer.needs_review = True
-                    self._log("Validation still needs attention; preserving draft after repair budget", level="warn")
-                    self._emit("needs_review", {"scene": scene_num, "reason": str(e)})
-                    return scene_text
+                    if words_count >= 100:
+                        self.writer.needs_review = True
+                        self._log("Validation still needs attention; preserving draft after repair budget", level="warn")
+                        self._emit("needs_review", {"scene": scene_num, "reason": str(e)})
+                        return scene_text
                 remaining = self._MAX_SCENE_RETRIES - attempt
                 if remaining > 0 and not (self._cancelled or self._scene_cancelled):
                     self._log(
@@ -1512,7 +1520,13 @@ class PipelineOrchestrator:
                             level="warn",
                         )
                 else:
-                    # All retries exhausted — accept the best text with a warning
+                    # All retries exhausted
+                    if len((scene_text or "").split()) < 100:
+                        raise RuntimeError(
+                            f"Scene {scene_num} in chapter {chapter_num} failed generation: "
+                            f"prose is empty or below minimum words ({len((scene_text or '').split())} words; minimum 100 required). "
+                            f"Last error: {e}"
+                        )
                     self._log(
                         f"Scene {scene_num} could not pass validation after "
                         f"{self._MAX_SCENE_RETRIES} retries. "
@@ -1522,7 +1536,12 @@ class PipelineOrchestrator:
                     )
                     break
 
-        return scene_text  # Return whatever we have
+        if len((scene_text or "").split()) < 100:
+            raise RuntimeError(
+                f"Scene {scene_num} in chapter {chapter_num} failed generation: "
+                f"prose is empty or below minimum words ({len((scene_text or '').split())} words; minimum 100 required)."
+            )
+        return scene_text
 
     def _previous_chapter_ending(self, chapter_num: int) -> str:
         if chapter_num <= 1:
@@ -3915,8 +3934,12 @@ class PipelineOrchestrator:
     def _wip_has_corrupt_scenes(cls, wip: dict) -> bool:
         if not isinstance(wip, dict):
             return False
-        for scene in wip.get("completed_scenes", []):
-            if cls._looks_like_meta_output(scene.get("text", "")):
+        completed = wip.get("completed_scenes", [])
+        if not completed:
+            return False
+        for scene in completed:
+            text = (scene.get("text") or "").strip()
+            if len(text.split()) < 100 or cls._looks_like_meta_output(text):
                 return True
         return False
 
@@ -4602,6 +4625,18 @@ class PipelineOrchestrator:
                     "WIP checkpoint preserved; retry later to resume."
                 )
             chapter_title = chapter_plan.get("chapter_title", f"Chapter {chapter_num}")
+            for s_idx, part in enumerate(chapter_text_parts):
+                if len(part.split()) < 100:
+                    raise RuntimeError(
+                        f"Chapter {chapter_num} cannot be assembled: Scene {s_idx + 1} has insufficient prose "
+                        f"({len(part.split())} words; expected at least 100)."
+                    )
+            total_words_check = sum(len(p.split()) for p in chapter_text_parts)
+            if total_words_check < 500:
+                raise RuntimeError(
+                    f"Chapter {chapter_num} cannot be finalized: total words ({total_words_check}) "
+                    f"below minimum threshold (500 words)."
+                )
             separator = "\n\n* * *\n\n"
             chapter_text = separator.join(chapter_text_parts)
             full_chapter = self._sanitize_generated_text(

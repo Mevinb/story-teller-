@@ -180,6 +180,7 @@ function switchView(viewName) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
     if (viewName === 'dashboard') loadProjects();
+    if (viewName === 'create') updateExternalAiPrompt();
     if (viewName === 'reader' && currentProject) loadChapters();
     if (viewName === 'state' && currentProject) refreshState();
     if (viewName === 'combine' && currentProject) loadCombineVersions();
@@ -661,12 +662,239 @@ function onCreateArchScopeChange() {
     if (wrap) wrap.style.display = sel === 'custom' ? 'block' : 'none';
 }
 
+function getMasterPrompt(chapters) {
+    const ch = Math.max(3, parseInt(chapters, 10) || 8);
+    const beats = ch * 3;
+    const act1 = Math.max(1, Math.round(beats * 0.25));
+    const act2a = Math.max(act1 + 1, Math.round(beats * 0.50));
+    const act2b = Math.max(act2a + 1, Math.round(beats * 0.75));
+    const act3Start = act2b + 1;
+
+    return `You are a master story architect and developmental editor. I have a story idea/premise that I want to format specifically for my story generation engine (Story Teller).
+
+Please take the story idea we have been discussing and structure it into a complete, narrative blueprint following these exact specifications:
+
+1. PACING & CHAPTER-BEAT ARCHITECTURE:
+- Target Story Length: ${ch} Chapters.
+- CRITICAL PACING RULE: The story generation engine requires exactly 3 sequential scene beats per chapter.
+  Therefore, you MUST provide exactly ${beats} numbered sequential story beats (3 beats × ${ch} chapters).
+- Narrative Arc Distribution:
+  * Beats 1 to ${act1} (Act 1 / Setup): Hook, establish the world/atmosphere, introduce main characters, and launch the inciting incident.
+  * Beats ${act1 + 1} to ${act2a} (Act 2A / Rising Action): Escalating obstacles, discoveries, alliances/conflicts leading directly to a game-changing Midpoint shift (Beat ${act2a}).
+  * Beats ${act2a + 1} to ${act2b} (Act 2B / Escalation & Crisis): High-stakes complications, dark night of the soul, enemies closing in, ticking clock.
+  * Beats ${act3Start} to ${beats} (Act 3 / Climax & Resolution): Final showdown/confrontation, core thematic resolution, and emotional aftermath.
+- Granularity Rule: Do NOT write vague summaries (e.g., "They travel and talk about their past"). Each beat MUST describe a concrete, observable scene: [Character + Immediate Goal + Obstacle/Twist + Observable Consequence].
+
+2. REQUIRED OUTPUT STRUCTURE:
+Provide the output formatted as clean JSON (or clear markdown with these exact keys):
+{
+  "title": "Evocative, compelling story title",
+  "genre": "Story genre (e.g., Dark Fantasy, Sci-Fi, Psychological Thriller, Horror, Mystery, Romance)",
+  "setting": "World setting, time period, location, and atmosphere",
+  "themes": ["theme 1", "theme 2", "theme 3"],
+  "characters": {
+    "Character Name": {
+      "role": "Protagonist / Antagonist / Mentor / Ally",
+      "description": "Background, core motivation, and internal conflict",
+      "traits": ["trait 1", "trait 2", "trait 3"]
+    }
+  },
+  "steps": [
+    "Beat 1: Clear, concrete scene description (who does what, where, and consequence)...",
+    "Beat 2: ...",
+    "... exactly ${beats} numbered sequential beats ..."
+  ]
+}`;
+}
+
+function updateExternalAiPrompt() {
+    const sel = document.getElementById('externalAiChapters');
+    const ch = parseInt(sel?.value || '8', 10);
+    const textarea = document.getElementById('externalAiPromptText');
+    const badge = document.getElementById('externalAiPacingBadge');
+    if (textarea) {
+        textarea.value = getMasterPrompt(ch);
+    }
+    if (badge) {
+        badge.textContent = `⚡ Engine Pacing: 3 Beats/Chapter (${ch * 3} Beats Total)`;
+    }
+}
+
+function copyExternalAiPrompt() {
+    const sel = document.getElementById('externalAiChapters');
+    const ch = parseInt(sel?.value || '8', 10);
+    const promptText = getMasterPrompt(ch);
+    const btn = document.getElementById('btnCopyExternalAiPrompt');
+
+    navigator.clipboard.writeText(promptText).then(() => {
+        if (btn) {
+            const originalText = btn.innerHTML;
+            btn.innerHTML = '✅ Copied!';
+            btn.classList.add('btn-success');
+            setTimeout(() => {
+                btn.innerHTML = originalText;
+                btn.classList.remove('btn-success');
+            }, 2500);
+        }
+        showToast('Prompt copied to clipboard! Paste into your external AI chat.', 'success');
+    }).catch(() => {
+        const textarea = document.getElementById('externalAiPromptText');
+        if (textarea) {
+            textarea.focus();
+            textarea.select();
+        }
+        showToast('Please copy the prompt from the text box manually', 'info');
+    });
+}
+
+function parseExternalAiOutput(rawText) {
+    if (!rawText || !rawText.trim()) return null;
+    let text = rawText.trim();
+
+    // Strip <think> tags if any
+    text = text.replace(/<(?:think|thought|reasoning|analysis)>[\s\S]*?<\/(?:think|thought|reasoning|analysis)>/gi, '').trim();
+
+    // 1. Try parsing JSON block or raw JSON
+    const jsonMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const jsonCandidate = jsonMatch ? jsonMatch[1].trim() : (text.startsWith('{') ? text : null);
+
+    if (jsonCandidate) {
+        try {
+            const data = JSON.parse(jsonCandidate);
+            if (data && (data.title || data.steps || data.characters || data.setting)) {
+                return {
+                    title: typeof data.title === 'string' ? data.title : '',
+                    genre: typeof data.genre === 'string' ? data.genre : '',
+                    setting: typeof data.setting === 'string' ? data.setting : '',
+                    themes: Array.isArray(data.themes) ? data.themes.map(String) : (data.themes ? [String(data.themes)] : []),
+                    characters: (typeof data.characters === 'object' && data.characters) ? data.characters : {},
+                    steps: Array.isArray(data.steps) ? data.steps.map(String) : [],
+                    summary: typeof data.summary === 'string' ? data.summary : '',
+                };
+            }
+        } catch (e) {
+            // continue to regex parsing
+        }
+    }
+
+    // 2. Regex parsing for markdown / labeled text
+    const titleMatch = text.match(/(?:^|\n)\s*(?:#+\s*)?(?:title|story title)\s*[:=]\s*([^\n\r]+)/i);
+    const genreMatch = text.match(/(?:^|\n)\s*(?:#+\s*)?(?:genre)\s*[:=]\s*([^\n\r]+)/i);
+    const settingMatch = text.match(/(?:^|\n)\s*(?:#+\s*)?(?:setting|world|world setting)\s*[:=]\s*([^\n\r]+)/i);
+    const themesMatch = text.match(/(?:^|\n)\s*(?:#+\s*)?(?:themes?)\s*[:=]\s*([^\n\r]+)/i);
+
+    const steps = [];
+    const stepLines = text.match(/^\s*(?:\d+[\.\)]|Beat\s*\d+[:\.]?)\s*([^\n\r]+)/gmi);
+    if (stepLines) {
+        for (const line of stepLines) {
+            const cleaned = line.replace(/^\s*(?:\d+[\.\)]|Beat\s*\d+[:\.]?)\s*/i, '').trim();
+            if (cleaned.length > 10) {
+                steps.push(cleaned);
+            }
+        }
+    }
+
+    const characters = {};
+    const charSectionMatch = text.match(/(?:characters?|cast)\s*[:\n]([\s\S]*?)(?:(?:\n\s*#+\s*|\n\s*steps|\n\s*beats|\n\s*setting|\n\s*themes)|$)/i);
+    if (charSectionMatch) {
+        const charLines = charSectionMatch[1].split('\n');
+        for (const cl of charLines) {
+            const cm = cl.match(/^[\*\-\•]?\s*[\*\_]*([A-Z][A-Za-z0-9\s\'-]{1,30})[\*\_]*\s*(?:\(([^)]+)\))?\s*[:\-]\s*(.+)/);
+            if (cm) {
+                const cname = cm[1].trim();
+                const role = cm[2] ? cm[2].trim() : 'Character';
+                const desc = cm[3] ? cm[3].trim() : '';
+                characters[cname] = { role, description: desc, traits: [] };
+            }
+        }
+    }
+
+    if (titleMatch || steps.length > 0 || Object.keys(characters).length > 0 || settingMatch) {
+        return {
+            title: titleMatch ? titleMatch[1].trim().replace(/^["']|["']$/g, '') : '',
+            genre: genreMatch ? genreMatch[1].trim().replace(/^["']|["']$/g, '') : '',
+            setting: settingMatch ? settingMatch[1].trim().replace(/^["']|["']$/g, '') : '',
+            themes: themesMatch ? themesMatch[1].split(',').map(t => t.trim().replace(/^["']|["']$/g, '')).filter(Boolean) : [],
+            characters: characters,
+            steps: steps,
+            summary: '',
+        };
+    }
+
+    return null;
+}
+
 async function generateFromDraftInCreateView() {
     const input = document.getElementById('createDraftInput');
     const text = (input?.value || '').trim();
     if (!text) {
         showToast('Please paste a story draft or narrative notes first', 'warning');
         input?.focus();
+        return;
+    }
+
+    const banner = document.getElementById('createDraftGraspBanner');
+
+    // First, check if input is structured output from an external AI
+    const parsed = parseExternalAiOutput(text);
+    if (parsed && (parsed.steps.length > 0 || Object.keys(parsed.characters).length > 0 || parsed.title)) {
+        // Populate title
+        const titleEl = document.getElementById('createTitle');
+        if (titleEl && parsed.title) {
+            titleEl.value = parsed.title;
+        }
+
+        // Populate genre
+        const genreEl = document.getElementById('createGenre');
+        if (genreEl && parsed.genre) {
+            const matchOpt = Array.from(genreEl.options).find(o => 
+                o.value.toLowerCase() === parsed.genre.toLowerCase() || 
+                o.text.toLowerCase().includes(parsed.genre.toLowerCase())
+            );
+            if (matchOpt) genreEl.value = matchOpt.value;
+        }
+
+        // Populate premise steps
+        const premiseEl = document.getElementById('createPremise');
+        if (premiseEl) {
+            const formattedBeats = (parsed.steps || []).map((s, i) => `${i + 1}. ${s}`).join('\n\n');
+            premiseEl.value = formattedBeats || parsed.summary || premiseEl.value;
+        }
+
+        // Populate setting and themes
+        const settingEl = document.getElementById('createSetting');
+        if (settingEl && parsed.setting) settingEl.value = parsed.setting;
+
+        const themesEl = document.getElementById('createThemes');
+        if (themesEl && parsed.themes && parsed.themes.length > 0) {
+            themesEl.value = parsed.themes.join(', ');
+        }
+
+        // Add characters
+        if (parsed.characters && Object.keys(parsed.characters).length > 0) {
+            for (const [cname, cinfo] of Object.entries(parsed.characters)) {
+                const desc = typeof cinfo === 'string' ? cinfo : (cinfo.description || '');
+                const traits = typeof cinfo === 'object' && Array.isArray(cinfo.traits) ? cinfo.traits : [];
+                if (!characters.some(c => c.name.toLowerCase() === cname.toLowerCase())) {
+                    characters.push({ name: cname, description: desc, traits });
+                }
+            }
+            renderCharacterList();
+        }
+
+        if (banner) {
+            banner.style.display = 'block';
+            banner.innerHTML = `
+                <div style="font-weight:600; color:#c4b5fd;">
+                    ⚡ External AI Story Blueprint Successfully Imported!
+                </div>
+                <div style="color:var(--text-dim); margin-top:4px;">
+                    Parsed ${parsed.steps.length} beats, ${Object.keys(parsed.characters).length} characters, and world setting.
+                </div>
+            `;
+        }
+
+        showToast('Story details, premise beats, and characters auto-filled from AI response!', 'success');
         return;
     }
 
@@ -679,7 +907,6 @@ async function generateFromDraftInCreateView() {
         targetChapters = parseInt(scopeSel, 10);
     }
     const btn = document.getElementById('btnCreateArchGenerate');
-    const banner = document.getElementById('createDraftGraspBanner');
 
     if (btn) {
         btn.disabled = true;
@@ -2773,6 +3000,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Initialize Core Modules
     loadProjects();
     loadModels();
+    updateExternalAiPrompt();
     setStatus('online', 'Engine Ready');
 
     const btnRefresh = document.getElementById('btnRefreshKeyStatus');

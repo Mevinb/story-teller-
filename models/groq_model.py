@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Optional
 
+import httpx
 from openai import OpenAI, APIError, RateLimitError
 
 import config
@@ -145,8 +146,13 @@ class GroqModel(ReasoningStreamFilter, LLMInterface):
                 return self._client
             if not key:
                 raise RuntimeError("GROQ_API_KEY not set. Add it to .env.")
-            client = OpenAI(base_url=config.GROQ_BASE_URL, api_key=key,
-                            timeout=60.0, max_retries=0)
+            client = OpenAI(
+                base_url=config.GROQ_BASE_URL,
+                api_key=key,
+                timeout=60.0,
+                max_retries=0,
+                http_client=httpx.Client(timeout=60.0),
+            )
             self._client, self._client_key = client, key
             return client
 
@@ -240,8 +246,10 @@ class GroqModel(ReasoningStreamFilter, LLMInterface):
                     self._raise_if_cancelled, self._sleep_interruptible, self._progress,
                     max_quota_wait)
             except (QuotaDeferred, QuotaExhaustedError) as q_err:
-                wait = getattr(q_err, 'wait_seconds', 15.0)
-                is_daily = 'token' in str(q_err).lower() or wait > 3600
+                raw_wait = getattr(q_err, 'wait_seconds', 15.0)
+                wait = 60.0 if raw_wait == float('inf') else raw_wait
+                err_str = str(q_err).lower()
+                is_daily = any(t in err_str for t in ('tokens per day', 'requests per day', 'tpd', 'rpd', 'daily tokens')) and wait > 3600
                 if not self._custom_api_key and len(all_keys) > 1:
                     has_alt, min_wait, next_acc = GroqKeyManager.mark_rate_limited(
                         key=key, retry_after=wait, is_daily=is_daily, model=self.model
@@ -265,6 +273,25 @@ class GroqModel(ReasoningStreamFilter, LLMInterface):
                         account = next_acc
                         key = next_acc.key
                         group = quota_group_for_key(key)
+                        attempt += 1
+                        continue
+                    elif min_wait > 0 and min_wait <= 75:
+                        sleep_time = min(min_wait + 1.0, 75.0)
+                        logger.warning(
+                            "[Groq] All %d accounts in short TPM cooldown. Waiting %.1fs for earliest account to recover (attempt %d/%d)...",
+                            len(all_keys), sleep_time, attempt + 1, max_attempts
+                        )
+                        self._progress('waiting', {
+                            'model': self.model,
+                            'reason': f"cooling down (resuming in {int(sleep_time)}s)",
+                            'wait_seconds': sleep_time,
+                        })
+                        self._sleep_interruptible(sleep_time)
+                        next_acc = GroqKeyManager.get_active_account(model=self.model)
+                        if next_acc:
+                            account = next_acc
+                            key = next_acc.key
+                            group = quota_group_for_key(key)
                         attempt += 1
                         continue
                 raise RateLimitExhaustedError(
@@ -314,6 +341,25 @@ class GroqModel(ReasoningStreamFilter, LLMInterface):
                         group = quota_group_for_key(key)
                         attempt += 1
                         continue
+                    elif min_wait > 0 and min_wait <= 75:
+                        sleep_time = min(min_wait + 1.0, 75.0)
+                        logger.warning(
+                            "[Groq] All %d accounts in short TPM cooldown. Waiting %.1fs for earliest account to recover (attempt %d/%d)...",
+                            len(all_keys), sleep_time, attempt + 1, max_attempts
+                        )
+                        self._progress('waiting', {
+                            'model': self.model,
+                            'reason': f"cooling down (resuming in {int(sleep_time)}s)",
+                            'wait_seconds': sleep_time,
+                        })
+                        self._sleep_interruptible(sleep_time)
+                        next_acc = GroqKeyManager.get_active_account(model=self.model)
+                        if next_acc:
+                            account = next_acc
+                            key = next_acc.key
+                            group = quota_group_for_key(key)
+                        attempt += 1
+                        continue
 
                 # If no alternate key or single key:
                 self._progress('waiting', {'model': self.model, 'reason': 'provider cooldown', 'wait_seconds': wait})
@@ -327,7 +373,8 @@ class GroqModel(ReasoningStreamFilter, LLMInterface):
                 self._sleep_interruptible(wait)
             except APIError as error:
                 self.scheduler.settle(reservation)
-                if error.status_code in (401, 403):
+                status_code = getattr(error, 'status_code', None)
+                if status_code in (401, 403):
                     GroqKeyManager.mark_error(key, error)
                     if not self._custom_api_key and len(all_keys) > 1:
                         next_acc = GroqKeyManager.get_active_account(model=self.model)
@@ -339,20 +386,20 @@ class GroqModel(ReasoningStreamFilter, LLMInterface):
                             attempt += 1
                             continue
                 # Handle 404 Not Found / Model Discontinued
-                if error.status_code == 404:
+                if status_code == 404:
                     raise ModelUnavailableError(
                         f"Groq model '{self.model}' not found or discontinued (404 NOT FOUND). Please switch to an active model.",
                         is_temporary=False,
                         status_code=404,
                     ) from error
                 # Handle 503 Service Unavailable / Server Overload
-                if error.status_code == 503 or any(term in str(error).lower() for term in ('unavailable', 'overloaded', 'high demand')):
+                if status_code == 503 or any(term in str(error).lower() for term in ('unavailable', 'overloaded', 'high demand')):
                     raise ModelUnavailableError(
                         f"Groq model '{self.model}' is temporarily unavailable due to high demand (503 UNAVAILABLE). Please try again in a few moments or switch to Gemini.",
                         is_temporary=True,
                         status_code=503,
                     ) from error
-                if error.status_code == 400 and 'response_format' in kwargs and any(
+                if status_code == 400 and 'response_format' in kwargs and any(
                         term in str(error).lower() for term in ('json_validate_failed', 'failed to generate json')):
                     kwargs = dict(kwargs)
                     kwargs.pop('response_format')

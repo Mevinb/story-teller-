@@ -231,6 +231,37 @@
                         <span class="card-title"><span class="icon">✨</span> Create New Story Project</span>
                     </div>
 
+                    <!-- Master Instruction Prompt for External AI -->
+                    <div class="prompt-box" style="background: rgba(99, 102, 241, 0.08); border: 1px solid rgba(99, 102, 241, 0.35); border-radius: 8px; padding: 16px; margin-bottom: 20px;">
+                        <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom: 8px; flex-wrap:wrap; gap:8px;">
+                            <div>
+                                <span style="font-weight: 600; color: #a5b4fc; font-size: 1.05rem;">📋 Prompt for External AI (ChatGPT / Claude / Gemini)</span>
+                                <div class="text-xs text-dim">Copy this instruction prompt to another AI to format your story idea with Story Teller's exact pacing and structure.</div>
+                            </div>
+                            <span class="prompt-badge" id="externalAiPacingBadge" style="background: rgba(99, 102, 241, 0.2); color: #c7d2fe; padding: 4px 10px; border-radius: 6px; font-size: 0.78rem; font-weight: 600;">
+                                ⚡ Engine Pacing: 3 Beats/Chapter (24 Beats Total)
+                            </span>
+                        </div>
+
+                        <div style="display:flex; gap:10px; align-items:center; margin-bottom: 10px; flex-wrap:wrap;">
+                            <label class="form-label" style="font-size: 0.82rem; margin-bottom:0; min-width:120px;">Target Story Length:</label>
+                            <select class="form-select form-select-sm" id="externalAiChapters" style="width:auto; min-width:240px;" onchange="updateExternalAiPrompt()">
+                                <option value="5">5 Chapters (~15 Beats / Short Story)</option>
+                                <option value="8" selected>8 Chapters (~24 Beats / Standard Story)</option>
+                                <option value="12">12 Chapters (~36 Beats / Novella)</option>
+                                <option value="16">16 Chapters (~48 Beats / Full Novel)</option>
+                                <option value="20">20 Chapters (~60 Beats / Extended Novel)</option>
+                                <option value="25">25 Chapters (~75 Beats / Epic Saga)</option>
+                                <option value="30">30 Chapters (~90 Beats / Dense Manuscript)</option>
+                            </select>
+                            <button type="button" class="btn btn-primary btn-sm" id="btnCopyExternalAiPrompt" onclick="copyExternalAiPrompt()" style="margin-left:auto;">
+                                📋 Copy Prompt
+                            </button>
+                        </div>
+
+                        <textarea class="form-textarea" id="externalAiPromptText" rows="6" readonly style="font-family: monospace; font-size: 0.8rem; line-height: 1.45; background: rgba(7, 7, 18, 0.85); color: #e0e7ff; resize: vertical;"></textarea>
+                    </div>
+
                     <!-- Story Architect Assistant for New Stories -->
                     <div style="background: rgba(139, 92, 246, 0.08); border: 1px solid rgba(139, 92, 246, 0.35); border-radius: 8px; padding: 16px; margin-bottom: 20px;">
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 10px;">
@@ -269,12 +300,12 @@
                         </div>
 
                         <div class="form-group mb-2">
-                            <label class="form-label" style="font-size: 0.85rem;">Paste half-made story, written scenes, or raw outline</label>
-                            <textarea class="form-textarea" id="createDraftInput" rows="5" placeholder="Paste your unfinished story draft, scene text, or plot dump here. The Story Architect will grasp the story, extract characters and lore, and populate the entire story blueprint below..."></textarea>
+                            <label class="form-label" style="font-size: 0.85rem;">Paste External AI response, story draft, or raw outline</label>
+                            <textarea class="form-textarea" id="createDraftInput" rows="5" placeholder="Paste your external AI response (JSON or Markdown), unfinished story draft, or plot dump here. Auto-Fill will parse characters, world setting, and premise beats into the blueprint below..."></textarea>
                         </div>
 
                         <button type="button" class="btn btn-primary" id="btnCreateArchGenerate" onclick="generateFromDraftInCreateView()">
-                            ✨ Generate & Auto-Fill Story Details
+                            ⚡ Auto-Fill Story Details
                         </button>
                         <div id="createDraftGraspBanner" style="display:none; margin-top: 10px; padding: 10px; background: rgba(139, 92, 246, 0.15); border-radius: 6px; font-size: 0.85rem;"></div>
                     </div>

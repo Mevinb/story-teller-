@@ -7,6 +7,7 @@ import logging
 import time
 from typing import Optional
 
+import httpx
 from openai import OpenAI, APIError, RateLimitError
 
 import config
@@ -131,6 +132,7 @@ class OpenRouterModel(ReasoningStreamFilter, LLMInterface):
                 api_key=current_key,
                 timeout=120.0,
                 max_retries=0,
+                http_client=httpx.Client(timeout=120.0),
                 default_headers={
                     "HTTP-Referer": "http://localhost:5000",
                     "X-Title": "Story Teller",

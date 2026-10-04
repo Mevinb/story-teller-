@@ -52,9 +52,9 @@ USE_CLOUD_MODEL = os.getenv("USE_CLOUD_MODEL", "false").lower() in ("1", "true",
 
 # Set this to the selected model's actual organization TPM limit from Groq
 # Console. The fallback is conservative; response headers can lower it.
-GROQ_TPM_LIMIT = int(os.getenv("GROQ_TPM_LIMIT", "6000"))
+GROQ_TPM_LIMIT = int(os.getenv("GROQ_TPM_LIMIT", "10000"))
 GROQ_TPM_WINDOW_SECONDS = float(os.getenv("GROQ_TPM_WINDOW_SECONDS", "60"))
-GROQ_TPM_SAFETY_MARGIN = float(os.getenv("GROQ_TPM_SAFETY_MARGIN", "0.20"))
+GROQ_TPM_SAFETY_MARGIN = float(os.getenv("GROQ_TPM_SAFETY_MARGIN", "0.05"))
 # Reserve for calls that don't pass max_tokens (avoids reserving full 4096).
 GROQ_TPM_RESERVE_DEFAULT = int(os.getenv("GROQ_TPM_RESERVE_DEFAULT", "1200"))
 GROQ_TPM_PACING = os.getenv("GROQ_TPM_PACING", "true").lower() in ("1", "true", "yes", "on")

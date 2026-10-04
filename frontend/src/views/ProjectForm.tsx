@@ -23,6 +23,129 @@ const blank: Form = {
   setting: "",
   themes: "",
 };
+
+function getMasterPrompt(chapters: number): string {
+  const ch = Math.max(3, chapters || 8);
+  const beats = ch * 3;
+  const act1 = Math.max(1, Math.round(beats * 0.25));
+  const act2a = Math.max(act1 + 1, Math.round(beats * 0.50));
+  const act2b = Math.max(act2a + 1, Math.round(beats * 0.75));
+  const act3Start = act2b + 1;
+
+  return `You are a master story architect and developmental editor. I have a story idea/premise that I want to format specifically for my story generation engine (Story Teller).
+
+Please take the story idea we have been discussing and structure it into a complete, narrative blueprint following these exact specifications:
+
+1. PACING & CHAPTER-BEAT ARCHITECTURE:
+- Target Story Length: ${ch} Chapters.
+- CRITICAL PACING RULE: The story generation engine requires exactly 3 sequential scene beats per chapter.
+  Therefore, you MUST provide exactly ${beats} numbered sequential story beats (3 beats × ${ch} chapters).
+- Narrative Arc Distribution:
+  * Beats 1 to ${act1} (Act 1 / Setup): Hook, establish the world/atmosphere, introduce main characters, and launch the inciting incident.
+  * Beats ${act1 + 1} to ${act2a} (Act 2A / Rising Action): Escalating obstacles, discoveries, alliances/conflicts leading directly to a game-changing Midpoint shift (Beat ${act2a}).
+  * Beats ${act2a + 1} to ${act2b} (Act 2B / Escalation & Crisis): High-stakes complications, dark night of the soul, enemies closing in, ticking clock.
+  * Beats ${act3Start} to ${beats} (Act 3 / Climax & Resolution): Final showdown/confrontation, core thematic resolution, and emotional aftermath.
+- Granularity Rule: Do NOT write vague summaries (e.g., "They travel and talk about their past"). Each beat MUST describe a concrete, observable scene: [Character + Immediate Goal + Obstacle/Twist + Observable Consequence].
+
+2. REQUIRED OUTPUT STRUCTURE:
+Provide the output formatted as clean JSON (or clear markdown with these exact keys):
+{
+  "title": "Evocative, compelling story title",
+  "genre": "Story genre (e.g., Dark Fantasy, Sci-Fi, Psychological Thriller, Horror, Mystery, Romance)",
+  "setting": "World setting, time period, location, and atmosphere",
+  "themes": ["theme 1", "theme 2", "theme 3"],
+  "characters": {
+    "Character Name": {
+      "role": "Protagonist / Antagonist / Mentor / Ally",
+      "description": "Background, core motivation, and internal conflict",
+      "traits": ["trait 1", "trait 2", "trait 3"]
+    }
+  },
+  "steps": [
+    "Beat 1: Clear, concrete scene description (who does what, where, and consequence)...",
+    "Beat 2: ...",
+    "... exactly ${beats} numbered sequential beats ..."
+  ]
+}`;
+}
+
+function parseExternalAiOutput(rawText: string) {
+  if (!rawText || !rawText.trim()) return null;
+  let text = rawText.trim();
+
+  // Strip <think> reasoning tags if any
+  text = text.replace(/<(?:think|thought|reasoning|analysis)>[\s\S]*?<\/(?:think|thought|reasoning|analysis)>/gi, "").trim();
+
+  // 1. Try parsing JSON block or raw JSON
+  const jsonMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const jsonCandidate = jsonMatch ? jsonMatch[1].trim() : (text.startsWith("{") ? text : null);
+
+  if (jsonCandidate) {
+    try {
+      const data = JSON.parse(jsonCandidate);
+      if (data && (data.title || data.steps || data.characters || data.setting)) {
+        return {
+          title: typeof data.title === "string" ? data.title : "",
+          genre: typeof data.genre === "string" ? data.genre : "",
+          setting: typeof data.setting === "string" ? data.setting : "",
+          themes: Array.isArray(data.themes) ? data.themes.map(String) : (data.themes ? [String(data.themes)] : []),
+          characters: (typeof data.characters === "object" && data.characters) ? (data.characters as Record<string, Character>) : {},
+          steps: Array.isArray(data.steps) ? data.steps.map(String) : [],
+          summary: typeof data.summary === "string" ? data.summary : "",
+        };
+      }
+    } catch {
+      // Continue to regex parsing
+    }
+  }
+
+  // 2. Regex parsing for markdown / labeled text
+  const titleMatch = text.match(/(?:^|\n)\s*(?:#+\s*)?(?:title|story title)\s*[:=]\s*([^\n\r]+)/i);
+  const genreMatch = text.match(/(?:^|\n)\s*(?:#+\s*)?(?:genre)\s*[:=]\s*([^\n\r]+)/i);
+  const settingMatch = text.match(/(?:^|\n)\s*(?:#+\s*)?(?:setting|world|world setting)\s*[:=]\s*([^\n\r]+)/i);
+  const themesMatch = text.match(/(?:^|\n)\s*(?:#+\s*)?(?:themes?)\s*[:=]\s*([^\n\r]+)/i);
+
+  const steps: string[] = [];
+  const stepLines = text.match(/^\s*(?:\d+[\.\)]|Beat\s*\d+[:\.]?)\s*([^\n\r]+)/gmi);
+  if (stepLines) {
+    for (const line of stepLines) {
+      const cleaned = line.replace(/^\s*(?:\d+[\.\)]|Beat\s*\d+[:\.]?)\s*/i, "").trim();
+      if (cleaned.length > 10) {
+        steps.push(cleaned);
+      }
+    }
+  }
+
+  const characters: Record<string, Character> = {};
+  const charSectionMatch = text.match(/(?:characters?|cast)\s*[:\n]([\s\S]*?)(?:(?:\n\s*#+\s*|\n\s*steps|\n\s*beats|\n\s*setting|\n\s*themes)|$)/i);
+  if (charSectionMatch) {
+    const charLines = charSectionMatch[1].split("\n");
+    for (const cl of charLines) {
+      const cm = cl.match(/^[\*\-\•]?\s*[\*\_]*([A-Z][A-Za-z0-9\s\'-]{1,30})[\*\_]*\s*(?:\(([^)]+)\))?\s*[:\-]\s*(.+)/);
+      if (cm) {
+        const cname = cm[1].trim();
+        const role = cm[2] ? cm[2].trim() : "Character";
+        const desc = cm[3] ? cm[3].trim() : "";
+        characters[cname] = { role, description: desc, traits: [] };
+      }
+    }
+  }
+
+  if (titleMatch || steps.length > 0 || Object.keys(characters).length > 0 || settingMatch) {
+    return {
+      title: titleMatch ? titleMatch[1].trim().replace(/^["']|["']$/g, "") : "",
+      genre: genreMatch ? genreMatch[1].trim().replace(/^["']|["']$/g, "") : "",
+      setting: settingMatch ? settingMatch[1].trim().replace(/^["']|["']$/g, "") : "",
+      themes: themesMatch ? themesMatch[1].split(",").map((t) => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean) : [],
+      characters,
+      steps,
+      summary: "",
+    };
+  }
+
+  return null;
+}
+
 export function ProjectForm({
   project,
   active = true,
@@ -52,6 +175,8 @@ export function ProjectForm({
   const [targetScope, setTargetScope] = useState<string>("auto");
   const [customBeats, setCustomBeats] = useState<number>(48);
   const [archBusy, setArchBusy] = useState(false);
+  const [promptChapters, setPromptChapters] = useState<number>(8);
+  const [copied, setCopied] = useState<boolean>(false);
   const [storyGrasp, setStoryGrasp] = useState<{
     mode_applied?: string;
     cutoff_point?: string;
@@ -61,8 +186,51 @@ export function ProjectForm({
   const action = useAction(),
     ui = useUi();
 
+  const handleCopyPrompt = () => {
+    const text = getMasterPrompt(promptChapters);
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2500);
+        ui.notify("Prompt copied to clipboard! Paste into your AI chat.");
+      })
+      .catch(() => {
+        ui.notify("Could not auto-copy. Please select and copy the prompt text manually.");
+      });
+  };
+
   const handleAutoArchitect = () => {
     if (!draftText.trim()) return;
+
+    // Check if user pasted structured output from external AI
+    const parsed = parseExternalAiOutput(draftText);
+    if (parsed && (parsed.steps.length > 0 || Object.keys(parsed.characters).length > 0 || parsed.title)) {
+      const formattedPremise = (parsed.steps || [])
+        .map((s: string, i: number) => `${i + 1}. ${s}`)
+        .join("\n\n");
+
+      setForm((prev) => ({
+        ...prev,
+        title: parsed.title || prev.title,
+        genre: parsed.genre || prev.genre,
+        premise: formattedPremise || prev.premise,
+        setting: parsed.setting || prev.setting,
+        themes: parsed.themes.length > 0 ? parsed.themes.join(", ") : prev.themes,
+      }));
+
+      if (parsed.characters && Object.keys(parsed.characters).length > 0) {
+        setCharacters((prev) => ({
+          ...prev,
+          ...parsed.characters,
+        }));
+      }
+
+      setDirty(true);
+      ui.notify("Story details and beats successfully imported from AI response!");
+      return;
+    }
+
     setArchBusy(true);
     action.run(async () => {
       try {
@@ -221,23 +389,135 @@ export function ProjectForm({
         <fieldset disabled={action.busy || (!!project && !resource.data)}>
           {/* Premise & Story Architect Assistant for New Stories */}
           {!project && (
-            <div
-              style={{
-                background: "rgba(139, 92, 246, 0.08)",
-                border: "1px solid rgba(139, 92, 246, 0.35)",
-                borderRadius: "var(--radius-md, 8px)",
-                padding: "16px",
-                marginBottom: "20px",
-              }}
-            >
-              <div className="section-heading" style={{ marginBottom: "8px" }}>
-                <h2 style={{ fontSize: "1.05rem", color: "#c4b5fd" }}>
-                  ✨ Story Architect — Generate from Draft or Notes
-                </h2>
-                <span className="muted" style={{ fontSize: "0.8rem" }}>
-                  Auto-fills title, genre, premise beats, setting & cast
-                </span>
+            <>
+              {/* Master Prompt for External AI (ChatGPT / Claude / Gemini) */}
+              <div
+                style={{
+                  background: "rgba(99, 102, 241, 0.08)",
+                  border: "1px solid rgba(99, 102, 241, 0.35)",
+                  borderRadius: "var(--radius-md, 8px)",
+                  padding: "16px",
+                  marginBottom: "16px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-start",
+                    marginBottom: "8px",
+                    flexWrap: "wrap",
+                    gap: "8px",
+                  }}
+                >
+                  <div>
+                    <h2 style={{ fontSize: "1.05rem", color: "#a5b4fc", margin: 0 }}>
+                      📋 Prompt for External AI (ChatGPT / Claude / Gemini)
+                    </h2>
+                    <span className="muted" style={{ fontSize: "0.8rem" }}>
+                      Copy this instruction prompt into another AI to format your story idea with Story Teller's exact pacing and structure.
+                    </span>
+                  </div>
+                  <span
+                    style={{
+                      background: "rgba(99, 102, 241, 0.2)",
+                      color: "#c7d2fe",
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      fontSize: "0.78rem",
+                      fontWeight: 600,
+                    }}
+                  >
+                    ⚡ Engine Pacing: 3 Beats/Chapter ({promptChapters * 3} Beats Total)
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    gap: "10px",
+                    alignItems: "center",
+                    marginBottom: "10px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <label style={{ fontSize: "0.82rem", color: "var(--text-dim, #a2a2c0)", minWidth: "120px" }}>
+                    Target Story Length:
+                  </label>
+                  <select
+                    style={{
+                      padding: "6px 12px",
+                      fontSize: "0.85rem",
+                      background: "rgba(10, 10, 24, 0.8)",
+                      borderRadius: "6px",
+                      border: "1px solid rgba(255, 255, 255, 0.15)",
+                    }}
+                    value={promptChapters}
+                    onChange={(e) => setPromptChapters(Number(e.target.value))}
+                  >
+                    <option value={5}>5 Chapters (~15 Beats / Short Story)</option>
+                    <option value={8}>8 Chapters (~24 Beats / Standard Story)</option>
+                    <option value={12}>12 Chapters (~36 Beats / Novella)</option>
+                    <option value={16}>16 Chapters (~48 Beats / Full Novel)</option>
+                    <option value={20}>20 Chapters (~60 Beats / Extended Novel)</option>
+                    <option value={25}>25 Chapters (~75 Beats / Epic Saga)</option>
+                    <option value={30}>30 Chapters (~90 Beats / Dense Manuscript)</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="primary"
+                    style={{
+                      marginLeft: "auto",
+                      padding: "6px 14px",
+                      fontSize: "0.85rem",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                    onClick={handleCopyPrompt}
+                  >
+                    {copied ? "✅ Copied to Clipboard!" : "📋 Copy Prompt"}
+                  </button>
+                </div>
+
+                <textarea
+                  readOnly
+                  rows={6}
+                  value={getMasterPrompt(promptChapters)}
+                  style={{
+                    width: "100%",
+                    fontFamily: "var(--font-mono, monospace)",
+                    fontSize: "0.8rem",
+                    lineHeight: "1.45",
+                    background: "rgba(7, 7, 18, 0.85)",
+                    color: "#e0e7ff",
+                    border: "1px solid rgba(255, 255, 255, 0.1)",
+                    borderRadius: "6px",
+                    padding: "10px",
+                    resize: "vertical",
+                  }}
+                />
               </div>
+
+              {/* Story Architect Assistant for New Stories */}
+              <div
+                style={{
+                  background: "rgba(139, 92, 246, 0.08)",
+                  border: "1px solid rgba(139, 92, 246, 0.35)",
+                  borderRadius: "var(--radius-md, 8px)",
+                  padding: "16px",
+                  marginBottom: "20px",
+                }}
+              >
+                <div className="section-heading" style={{ marginBottom: "8px" }}>
+                  <h2 style={{ fontSize: "1.05rem", color: "#c4b5fd" }}>
+                    ✨ Story Architect — Generate from Draft or Notes
+                  </h2>
+                  <span className="muted" style={{ fontSize: "0.8rem" }}>
+                    Auto-fills title, genre, premise beats, setting & cast
+                  </span>
+                </div>
 
               <div style={{ display: "grid", gridTemplateColumns: "1.2fr 0.8fr", gap: "12px", marginBottom: "12px" }}>
                 <div>
@@ -312,12 +592,12 @@ export function ProjectForm({
                 </div>
               </div>
 
-              <Field label="Paste half-made story, written scenes, or raw outline">
+              <Field label="Paste external AI response, story draft, or raw outline">
                 <textarea
                   rows={6}
                   value={draftText}
                   onChange={(e) => setDraftText(e.target.value)}
-                  placeholder="Paste your unfinished story draft, scene text, or plot dump here. The Story Architect will grasp the story, extract characters and lore, and populate the entire story blueprint below..."
+                  placeholder="Paste your external AI response (JSON or Markdown), unfinished story draft, or plot dump here. Auto-Fill will parse characters, world setting, and premise beats into the blueprint below..."
                 />
               </Field>
 
@@ -328,7 +608,7 @@ export function ProjectForm({
                 onClick={handleAutoArchitect}
                 style={{ marginTop: "10px" }}
               >
-                {archBusy ? "✨ Analyzing & Architecting Story..." : "✨ Generate & Auto-Fill Story Details"}
+                {archBusy ? "✨ Analyzing & Architecting Story..." : "⚡ Auto-Fill Story Details"}
               </button>
 
               {storyGrasp && (
@@ -360,6 +640,7 @@ export function ProjectForm({
                 </div>
               )}
             </div>
+            </>
           )}
 
           <div className="two-col">

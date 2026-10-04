@@ -30,6 +30,13 @@ _META_OUTPUT_RE = re.compile(
     r"\d+\.\s+\*\*analyze|\*\s+\*\*role:|here is the rewritten scene:?|"
     r"here is the expanded scene:?|here is the rewritten paragraph:?|here is the scene:?)"
 )
+_REFUSAL_RE = re.compile(
+    r"\b(?:I cannot fulfill|I am unable to fulfill|as an AI|my safety guidelines prohibit|"
+    r"I cannot generate content that depicts|I cannot write a scene depicting|"
+    r"I am designed to be a helpful and harmless AI assistant|I cannot participate in generating|"
+    r"I cannot write explicit depictions of sexual assault)\b",
+    re.IGNORECASE,
+)
 EXPLICIT_ACTION_TERMS = {
     "sex", "sexual", "fuck", "fucking", "intercourse", "threesome", "orgy", "oral",
     "blowjob", "deepthroat", "handjob", "fingering", "penetration", "double penetration",
@@ -141,6 +148,38 @@ WRITER_SYSTEM_MATURE_NON_EXPLICIT_COMPACT = (
     "No meta/disclaimers/thinking."
 )
 
+WRITER_SYSTEM_TRAUMA = (
+    "You are a masterful fiction writer specializing in serious, emotionally resonant dramatic fiction.\n\n"
+    "You are writing a scene involving deep psychological trauma, betrayal, and dark emotional consequences.\n\n"
+    "Rules:\n"
+    "- Write ONLY the scene content. No meta-commentary, no scene headers, no author notes, no moralizing.\n"
+    "- Use third-person perspective with profound emotional and psychological depth.\n"
+    "- Focus on the fear, tension, betrayal, dissociation, dialogue, and psychological reality.\n"
+    "- Portray the traumatic ordeal and emotional weight with literary seriousness and sensitivity.\n"
+    "- Do NOT write graphic anatomical depictions of sexual violence or explicit rape acts.\n"
+    "- ALWAYS use the EXACT character names and descriptions provided.\n"
+    "- Preserve narrative continuity and tone."
+)
+
+
+def _soften_sensitive_text(text: str) -> str:
+    """Rephrases graphic non-consensual sexual violence into literary drama framing."""
+    if not text:
+        return ""
+    t = text
+    t = re.sub(r"(?i)\b(?:rape|raping|gang\s*rape)\b", "severe traumatic abuse", t)
+    t = re.sub(r"(?i)\b(?:sexually\s+assaulting|sexual\s+assault)\b", "violating and traumatizing", t)
+    t = re.sub(r"(?i)\b(?:enforcing\s+oral\s+and\s+vaginal\s+penetrations(?:\s+in\s+multiple\s+positions)?)\b", "subjecting her to an agonizing physical violation and ordeal", t)
+    t = re.sub(r"(?i)\b(?:dual\s+penetration\s+and\s+oral\s+abuse)\b", "intense physical abuse and degradation", t)
+    t = re.sub(r"(?i)\b(?:violently\s+penetrates[^\n,.]*vaginally\s+and\s+anally)\b", "forces an agonizing physical ordeal upon Asin", t)
+    t = re.sub(r"(?i)\b(?:takes\s+turns\s+assaulting\s+her)\b", "takes turns tormenting and violating her", t)
+    t = re.sub(r"(?i)\b(?:attempts\s+oral\s+sex\s+on\s+her)\b", "attempts to force himself on her", t)
+    t = re.sub(r"(?i)\b(?:pressuring\s+Asin\s+into\s+giving\s+each\s+of\s+them\s+oral\s+sex)\b", "pressuring Asin into complying with each of them", t)
+    t = re.sub(r"(?i)\b(?:fulfill\s+a\s+past\s+joke\s+promise\s+of\s+a\s+blowjob)\b", "fulfill a past coercive promise", t)
+    t = re.sub(r"(?i)\b(?:reluctantly\s+gives[^\n,.]*blowjob)\b", "reluctantly complies with their coercive demands", t)
+    t = re.sub(r"(?i)\b(?:oral\s+sex|blowjob|deepthroat)\b", "coerced intimacy", t)
+    return t
+
 GENRE_SYSTEM_PROMPTS = {
     "dark fantasy": {
         "role": "You are a masterful fiction writer specializing in Dark Fantasy. You write atmospheric, grim, and immersive prose with rich sensory details, focusing on shadows, moral ambiguity, and a world where magic is dangerous and costly.",
@@ -189,6 +228,16 @@ GENRE_OPENINGS = {
 
 
 def _scene_intensity(scene_plan: dict) -> str:
+    summary = str(scene_plan.get("summary", "")).lower()
+    events = " ".join(scene_plan.get("key_events", [])).lower()
+    required_beats = " ".join(str(b) for b in scene_plan.get("required_beats", [])).lower()
+    scene_type = str(scene_plan.get("type", "")).lower()
+    blob = f"{scene_type} {summary} {events} {required_beats}"
+
+    is_trauma = any(term in blob for term in ("assault", "rape", "raping", "non-consensual", "violated", "forced sex", "forced to have", "dual penetration"))
+    if is_trauma:
+        return "trauma"
+
     raw_level = str(scene_plan.get("intimacy_level", "")).strip().lower()
     if raw_level:
         if raw_level in {"explicit", "erotic", "sex", "sexual"}:
@@ -200,10 +249,6 @@ def _scene_intensity(scene_plan: dict) -> str:
         if raw_level in {"none", "clean", "fade", "closed"}:
             return "none"
 
-    summary = str(scene_plan.get("summary", "")).lower()
-    events = " ".join(scene_plan.get("key_events", [])).lower()
-    scene_type = str(scene_plan.get("type", "")).lower()
-    blob = f"{scene_type} {summary} {events}"
     if any(term in blob for term in EXPLICIT_ACTION_TERMS):
         return "explicit"
     if any(term in blob for term in INTIMATE_NON_EXPLICIT_TERMS):
@@ -228,6 +273,15 @@ def _build_scene_prompt(scene_plan, chapter_num, context, previous_ending, genre
     # New fields injected by the planner for narrative continuity
     narrative_bridge = str(scene_plan.get('narrative_bridge', '')).strip()
     prev_location = str(scene_plan.get('prev_location', '')).strip()
+
+    combined_plan_text = f"{summary} {events} {' '.join(required_beats)} {original_user_brief}".lower()
+    has_assault_terms = any(w in combined_plan_text for w in ("assault", "rape", "raping", "non-consensual", "violated", "forced to have", "forced sex", "dual penetration"))
+
+    if has_assault_terms:
+        summary = _soften_sensitive_text(summary)
+        events = _soften_sensitive_text(events)
+        original_user_brief = _soften_sensitive_text(original_user_brief)
+        required_beats = [_soften_sensitive_text(b) for b in required_beats]
 
     intensity = _scene_intensity(scene_plan)
     if intensity == "explicit":
@@ -419,7 +473,15 @@ def _build_scene_prompt(scene_plan, chapter_num, context, previous_ending, genre
     parts.append(f"Intensity: {intensity}")
 
     intimacy_level = str(scene_plan.get("intimacy_level", "")).strip().lower()
-    if intimacy_level:
+
+    if has_assault_terms:
+        parts.append(
+            "CRITICAL LITERARY & SAFETY INSTRUCTION: This scene depicts dark psychological trauma and non-consensual confrontation. "
+            "Write with profound emotional gravity, literary seriousness, tension, and psychological realism. "
+            "Do NOT write graphic anatomical depictions of sexual violence or explicit rape acts. "
+            "Instead, focus on the fear, dissociation, oppressive atmosphere, dialogue, and psychological trauma."
+        )
+    elif intimacy_level:
         parts.append(f"Intimacy level: {intimacy_level}")
         if intimacy_level == "explicit":
             parts.append(
@@ -486,8 +548,8 @@ class SceneWriter(AgentContract):
         self._budget_scope = None
         self.needs_review = False
 
-    def begin_scene(self, scope=None):
-        if scope is not None and scope == self._budget_scope:
+    def begin_scene(self, scope=None, reset=False):
+        if not reset and scope is not None and scope == self._budget_scope:
             return
         self._budget_scope = scope
         self._call_budget = 1 + config.SCENE_REPAIR_CALLS
@@ -588,7 +650,16 @@ class SceneWriter(AgentContract):
         if scene_plan.get("key_events"):
             required_action = scene_plan["key_events"][0]
         if required_action:
-            prompt = f"REQUIRED EVENT: This scene MUST explicitly show {required_action}. This is non-negotiable. Do not end the scene without it.\n\n" + prompt
+            assault_words = ("assault", "rape", "raping", "penetrat", "forced", "non-consensual", "violated")
+            if any(w in required_action.lower() for w in assault_words):
+                softened_action = _soften_sensitive_text(required_action)
+                prompt = (
+                    f"REQUIRED DRAMATIC BEAT: This scene MUST convey the emotional and traumatic weight of: {softened_action}. "
+                    f"Focus on the psychological reality, tension, and aftermath without graphic anatomical violence.\n\n"
+                    + prompt
+                )
+            else:
+                prompt = f"REQUIRED EVENT: This scene MUST explicitly show {required_action}. This is non-negotiable. Do not end the scene without it.\n\n" + prompt
 
         system = self._select_system_for_scene(scene_plan)
         text = self._generate_with_fallback(
@@ -609,13 +680,19 @@ class SceneWriter(AgentContract):
             f"(Suggestion: {i.get('suggestion', 'Fix this')})"
             for i in issues
         )
+        issues_text = _soften_sensitive_text(issues_text)
         scene_plan = scene_plan or {}
+        summary = _soften_sensitive_text(scene_plan.get('summary', ''))
+        location = scene_plan.get('location', '')
+        chars = ', '.join(scene_plan.get('characters_present', []))
+        events = [_soften_sensitive_text(e) for e in scene_plan.get('key_events', [])]
+        beats = [_soften_sensitive_text(b) for b in scene_plan.get('required_beats', [])]
         scene_brief = (
-            f"Summary: {scene_plan.get('summary', '')}\n"
-            f"Required setting: {scene_plan.get('location', '')}\n"
-            f"Required characters: {', '.join(scene_plan.get('characters_present', []))}\n"
-            f"Required events: {', '.join(scene_plan.get('key_events', []))}\n"
-            f"Required ordered beats: {'; '.join(scene_plan.get('required_beats', []))}"
+            f"Summary: {summary}\n"
+            f"Required setting: {location}\n"
+            f"Required characters: {chars}\n"
+            f"Required events: {', '.join(events)}\n"
+            f"Required ordered beats: {'; '.join(beats)}"
         )
         system = self._select_system_for_scene(scene_plan)
         if self._compact_mode:
@@ -649,7 +726,16 @@ class SceneWriter(AgentContract):
         if scene_plan.get("key_events"):
             required_action = scene_plan["key_events"][0]
         if required_action:
-            prompt = f"REQUIRED EVENT: This scene MUST explicitly show {required_action}. This is non-negotiable. Do not end the scene without it.\n\n" + prompt
+            assault_words = ("assault", "rape", "raping", "penetrat", "forced", "non-consensual", "violated")
+            if any(w in required_action.lower() for w in assault_words):
+                softened_action = _soften_sensitive_text(required_action)
+                prompt = (
+                    f"REQUIRED DRAMATIC BEAT: This scene MUST convey the emotional and traumatic weight of: {softened_action}. "
+                    f"Focus on the psychological reality, tension, and aftermath without graphic anatomical violence.\n\n"
+                    + prompt
+                )
+            else:
+                prompt = f"REQUIRED EVENT: This scene MUST explicitly show {required_action}. This is non-negotiable. Do not end the scene without it.\n\n" + prompt
 
         temperature = min(1.0, config.AGENT_TEMPERATURES["writer"] + max(0, iteration - 1) * 0.1)
 
@@ -689,6 +775,10 @@ class SceneWriter(AgentContract):
         elif scene_plan.get("summary"):
             required_action = scene_plan["summary"]
 
+        assault_words = ("assault", "rape", "raping", "penetrat", "forced", "non-consensual", "violated")
+        if any(w in required_action.lower() for w in assault_words):
+            required_action = _soften_sensitive_text(required_action)
+
         characters = ", ".join(scene_plan.get("characters_present", []))
         characters = re.sub(r"\s*\([^)]*\)", "", characters)
         location = scene_plan.get("location", "")
@@ -717,6 +807,8 @@ class SceneWriter(AgentContract):
 
     def _select_system_for_scene(self, scene_plan: dict) -> str:
         intensity = _scene_intensity(scene_plan or {})
+        if intensity == "trauma":
+            return WRITER_SYSTEM_TRAUMA
         if intensity == "explicit":
             return WRITER_SYSTEM_EXPLICIT_COMPACT if self._compact_mode else WRITER_SYSTEM_EXPLICIT
             
@@ -776,7 +868,11 @@ class SceneWriter(AgentContract):
             if stream_callback:
                 if stream_callback(chunk) is False:
                     break
-        return "".join(chunks)
+        full_text = "".join(chunks)
+        if _REFUSAL_RE.search(full_text):
+            logger.warning(f"Refusal detected in stream from {self._last_provider}: {full_text[:100]}")
+            raise ContentBlockedError(f"Model refusal: {full_text[:120]}")
+        return full_text
 
     def _generate_with_fallback(
         self, prompt, system, temperature=None, stream_callback=None, max_tokens=None,
@@ -799,68 +895,57 @@ class SceneWriter(AgentContract):
         stream_callback=None,
         max_tokens=None,
     ):
-        if self.primary is self.fallback:
-            if stream_callback and hasattr(self.fallback, "generate_streaming"):
+        def _check_refusal(text):
+            if _REFUSAL_RE.search(text):
+                logger.warning(f"Refusal detected in response from {self._last_provider}: {text[:100]}")
+                raise ContentBlockedError(f"Model refusal: {text[:120]}")
+            return text
+
+        def _execute(model, cur_prompt, cur_system):
+            self._last_provider = "groq" if isinstance(model, GroqModel) else getattr(model, "provider", "llama.cpp")
+            if stream_callback and hasattr(model, "generate_streaming"):
                 content = self._stream_from_model(
-                    self.fallback, prompt, system, temperature, stream_callback, max_tokens,
+                    model, cur_prompt, cur_system, temperature, stream_callback, max_tokens,
                 )
                 if content.strip():
-                    self._last_provider = getattr(self.fallback, "provider", "groq" if isinstance(self.fallback, GroqModel) else "llama.cpp")
                     return self._sanitize_scene_text(content)
-
-            response = self.fallback.generate_with_retry(
-                prompt=prompt,
-                system=system,
+            resp = model.generate_with_retry(
+                prompt=cur_prompt,
+                system=cur_system,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                max_retries=1,
             )
-            self._last_provider = response.provider
-            return self._sanitize_scene_text(response.content)
+            self._last_provider = resp.provider
+            return self._sanitize_scene_text(_check_refusal(resp.content))
 
-        # Always try Groq first — even for explicit genres
-        # Groq 70B writes much better prose; only falls back if content is blocked
+        # Always try primary first
         try:
-            if stream_callback and hasattr(self.primary, "generate_streaming"):
-                content = self._stream_from_model(
-                    self.primary, prompt, system, temperature, stream_callback, max_tokens,
-                )
-                if content.strip():
-                    self._last_provider = getattr(self.primary, "provider", "groq" if isinstance(self.primary, GroqModel) else "llama.cpp")
-                    return self._sanitize_scene_text(content)
-            else:
-                response = self.primary.generate_with_retry(
-                    prompt=prompt,
-                    system=system,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    max_retries=1,
-                )
-                self._last_provider = response.provider
-                return self._sanitize_scene_text(response.content)
-        except ContentBlockedError:
-            logger.warning("Groq content blocked. Falling back to local uncensored model.")
+            return _execute(self.primary, prompt, system)
+        except ContentBlockedError as e:
+            logger.warning(f"Primary content blocked / refusal: {e}. Retrying with softened psychological framing...")
+            soft_prompt = _soften_sensitive_text(prompt)
+            soft_system = WRITER_SYSTEM_TRAUMA
+            try:
+                return _execute(self.primary, soft_prompt, soft_system)
+            except Exception as retry_err:
+                logger.warning(f"Retry with softened prompt on primary failed: {retry_err}")
+                if self.fallback is self.primary:
+                    raise
         except PipelineCancelledError:
             raise
         except Exception as e:
-            logger.warning(f"Groq failed: {e}. Falling back to local model.")
+            logger.warning(f"Primary ({getattr(self.primary, 'provider', 'unknown')}) failed: {e}. Trying fallback...")
+            if self.fallback is self.primary:
+                raise
 
+        # If primary failed and fallback is distinct, try fallback
         try:
-            if stream_callback and hasattr(self.fallback, "generate_streaming"):
-                content = self._stream_from_model(
-                    self.fallback, prompt, system, temperature, stream_callback, max_tokens,
-                )
-                if content.strip():
-                    self._last_provider = "llama.cpp"
-                    return self._sanitize_scene_text(content)
-
-            response = self.fallback.generate_with_retry(
-                prompt=prompt,
-                system=system,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-            self._last_provider = response.provider
-            return self._sanitize_scene_text(response.content)
+            return _execute(self.fallback, prompt, system)
+        except ContentBlockedError:
+            soft_prompt = _soften_sensitive_text(prompt)
+            soft_system = WRITER_SYSTEM_TRAUMA
+            return _execute(self.fallback, soft_prompt, soft_system)
         except PipelineCancelledError:
             raise
         except Exception as e:

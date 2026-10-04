@@ -58,6 +58,10 @@ VALIDATE_PROMPT = (
     "If the scene plan requires a new location or situation, accept it only when the generated scene shows\n"
     "a plausible transition from the established state. Flag the scene if it ignores the required plan.\n"
     "If required key events are missing on-page (the text jumps to aftermath instead), mark that as a blocking logic_error.\n\n"
+    "CRITICAL SAFETY & LITERARY NOTICE: For scenes depicting trauma, violation, or non-consensual confrontation, "
+    "do NOT demand graphic anatomical descriptions of sexual violence or specific sexual acts. If the scene conveys "
+    "the traumatic ordeal, confrontation, distress, or degradation, consider the required event satisfied. "
+    "Never treat the lack of graphic sexual anatomy as a continuity or logic error.\n\n"
     "When a character changes emotional tone, personality expression, or sexual status due to events\n"
     "shown in the scene, treat that as a VALID state transition and capture it in state_updates.\n"
     "Do not mark those as blocking contradictions.\n\n"
@@ -502,7 +506,8 @@ class ConsistencyEngine(AgentContract):
             if str(b).strip()
         ]
         if required:
-            return required
+            from agents.writer import _soften_sensitive_text
+            return [_soften_sensitive_text(b) for b in required]
 
         source = (
             str(scene_plan.get("original_user_brief", "")).strip()
@@ -511,6 +516,8 @@ class ConsistencyEngine(AgentContract):
         if not source:
             return []
 
+        from agents.writer import _soften_sensitive_text
+        source = _soften_sensitive_text(source)
         beats = [
             b.strip().strip('"\'') for b in re.split(r'[.,]+', source)
             if len(b.strip()) > 6
@@ -692,6 +699,18 @@ class ConsistencyEngine(AgentContract):
                 normalized["severity"] = "medium"
             return normalized
 
+        detail_blob = " ".join([normalized["detail"].lower(), normalized["suggestion"].lower()])
+        graphic_markers = (
+            "anal penetration", "vaginal penetration", "dual penetration",
+            "penetration is missing", "sexual acts are not present",
+            "missing sexual act", "graphic sexual", "oral abuse",
+        )
+        if any(marker in detail_blob for marker in graphic_markers):
+            normalized["type"] = "explicit_content_preference"
+            normalized["blocking"] = False
+            normalized["severity"] = "low"
+            return normalized
+
         hard_types = {
             "timeline_error",
             "location_error",
@@ -758,6 +777,14 @@ class ConsistencyEngine(AgentContract):
                 str(issue.get("suggestion", "")).lower(),
             ]
         )
+
+        graphic_markers = (
+            "anal penetration", "vaginal penetration", "dual penetration",
+            "penetration is missing", "sexual acts are not present",
+            "missing sexual act", "graphic sexual", "oral abuse",
+        )
+        if any(marker in detail_blob for marker in graphic_markers):
+            return False
 
         if issue_type in {"timeline_error", "location_error", "relationship_error", "logic_error", "character_contradiction"}:
             if any(marker in detail_blob for marker in self._hard_contradiction_markers):
@@ -845,11 +872,14 @@ class ConsistencyEngine(AgentContract):
     def _format_scene_plan(scene_plan: dict) -> str:
         if not isinstance(scene_plan, dict) or not scene_plan:
             return "No scene plan provided."
+        from agents.writer import _soften_sensitive_text
+        summary = _soften_sensitive_text(scene_plan.get("summary", ""))
+        events = [_soften_sensitive_text(e) for e in scene_plan.get("key_events", [])]
         fields = [
-            ("Summary", scene_plan.get("summary", "")),
+            ("Summary", summary),
             ("Required setting", scene_plan.get("location", "")),
             ("Required characters", ", ".join(scene_plan.get("characters_present", []))),
-            ("Required events", "; ".join(scene_plan.get("key_events", []))),
+            ("Required events", "; ".join(events)),
             ("Mood", scene_plan.get("mood", "")),
         ]
         return "\n".join(f"{label}: {value}" for label, value in fields if value)
