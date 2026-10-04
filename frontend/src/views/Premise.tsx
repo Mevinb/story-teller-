@@ -100,11 +100,20 @@ export function Premise({
         payload.target_chapters = Number(targetScope);
       }
 
+      const actionPayload: Record<string, any> = {
+        steps,
+        setting,
+        themes: splitList(themes),
+      };
+      if (targetScope === "custom") {
+        actionPayload.target_beats = customBeats;
+      } else if (targetScope !== "auto") {
+        actionPayload.target_beats = Number(targetScope) * 3;
+      }
+
       const result = await send<GenResult>(
         projectUrl(project, `/premise/${actionType}`),
-        actionType === "generate"
-          ? payload
-          : { steps, setting, themes: splitList(themes) },
+        actionType === "generate" ? payload : actionPayload,
       );
 
       setSteps(result.steps || []);
@@ -119,6 +128,10 @@ export function Premise({
       if (actionType === "generate") {
         ui.notify(`Generated ${result.steps?.length || 0} narrative beats!`);
         resource.reload();
+      } else if (actionType === "expand") {
+        ui.notify(`Expanded timeline to ${result.steps?.length || 0} narrative beats!`);
+      } else if (actionType === "refine") {
+        ui.notify(`Refined flow across all ${result.steps?.length || 0} beats!`);
       }
     });
 

@@ -1187,10 +1187,10 @@ def create_app():
         data = request.json or {}
         title = (data.get("title", "Untitled") or "Untitled").strip()[:120]
         genre = data.get("genre", "fiction")
-        premise = (data.get("premise", "") or "").strip()[:8000]
+        premise = (data.get("premise", "") or "").strip()[:250000]
         characters = data.get("characters", {})
         themes = data.get("themes", [])
-        setting = (data.get("setting", "") or "").strip()[:1000]
+        setting = (data.get("setting", "") or "").strip()[:10000]
 
         project_name = normalize_project_name(title)
         try:

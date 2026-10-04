@@ -411,7 +411,8 @@ class PremiseArchitect:
             "1. Fix narrative drift, sudden jumps in logic, pacing slumps, or premature resolutions.\n"
             "2. Ensure strong cause-and-effect progression ('Because Beat X happened, therefore Beat Y occurs').\n"
             "3. Ensure character motivations remain consistent and active.\n"
-            "4. Return the refined list of beats formatted in a clean JSON object:\n"
+            f"4. SCALE & SCENE PRESERVATION MANDATE: You MUST preserve the full narrative scale and return all {len(steps)} sequential beats. Do NOT compress, merge, or drop scenes.\n"
+            "5. Return the refined list of beats formatted in a clean JSON object:\n"
             "{\n"
             '  "steps": [\n'
             '    "Beat 1 description...",\n'
@@ -421,7 +422,11 @@ class PremiseArchitect:
             "Do NOT include act headings or conversational commentary. Output valid JSON only."
         )
 
-        response = llm.generate(prompt=prompt, system="You are a developmental editor refining narrative pacing.")
+        response = llm.generate(
+            prompt=prompt,
+            system="You are a developmental editor refining narrative pacing.",
+            max_tokens=8192,
+        )
         cleaned = clean_reasoning_and_fences(response.content or "")
         
         parsed = response.as_json()
@@ -478,7 +483,11 @@ class PremiseArchitect:
             "Output valid JSON only with no commentary."
         )
 
-        response = llm.generate(prompt=prompt, system="You are an expert novelist expanding narrative outlines.")
+        response = llm.generate(
+            prompt=prompt,
+            system="You are an expert novelist expanding narrative outlines.",
+            max_tokens=8192,
+        )
         cleaned = clean_reasoning_and_fences(response.content or "")
 
         parsed = response.as_json()

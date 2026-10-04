@@ -1535,16 +1535,27 @@ async function aiExpandPremiseBeats() {
     if (btn) { btn.disabled = true; btn.textContent = '🚀 Expanding...'; }
 
     try {
+        const scopeSel = document.getElementById('premiseScope')?.value || 'auto';
+        let targetBeats = null;
+        if (scopeSel === 'custom') {
+            targetBeats = parseInt(document.getElementById('premiseCustomBeats')?.value || '48', 10);
+        } else if (scopeSel !== 'auto') {
+            targetBeats = parseInt(scopeSel, 10) * 3;
+        }
+
+        const reqBody = {
+            steps: premiseSteps,
+            model: activeModel,
+            characters: premiseCharacters,
+            setting: document.getElementById('premiseSetting')?.value || '',
+            themes: (document.getElementById('premiseThemes')?.value || '').split(',').map(s => s.trim()).filter(Boolean)
+        };
+        if (targetBeats) reqBody.target_beats = targetBeats;
+
         const res = await fetch(`/api/project/${currentProject}/premise/expand`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                steps: premiseSteps,
-                model: activeModel,
-                characters: premiseCharacters,
-                setting: document.getElementById('premiseSetting')?.value || '',
-                themes: (document.getElementById('premiseThemes')?.value || '').split(',').map(s => s.trim()).filter(Boolean)
-            }),
+            body: JSON.stringify(reqBody),
         });
 
         const data = await res.json();
