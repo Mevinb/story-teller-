@@ -166,6 +166,82 @@ class MaintenanceApiRegressions(unittest.TestCase):
             config.PROJECTS_DIR = old_projects_dir
             shutil.rmtree(root, ignore_errors=True)
 
+    def test_reset_clears_generated_artifacts_keeps_user_data(self):
+        import app as web_app
+        import config
+
+        root = tempfile.mkdtemp(prefix="story_api_regression_")
+        old_projects_dir = config.PROJECTS_DIR
+        config.PROJECTS_DIR = root
+        try:
+            web_app._active_pipelines.clear()
+            web_app._manual_sessions.clear()
+            web_app._active_combines.clear()
+            web_app._maintenance_projects.clear()
+            client = web_app.create_app().test_client()
+            payload = {
+                "title": "Resettable",
+                "premise": "A premise that must survive.",
+                "characters": {"Mira": {"description": "A mapmaker"}},
+            }
+            self.assertEqual(client.post("/api/project/create", json=payload).status_code, 200)
+            project_dir = os.path.join(root, "resettable")
+
+            chapters = os.path.join(project_dir, "chapters")
+            os.makedirs(chapters, exist_ok=True)
+            prose = "# Chapter 1\n\nThe first map lay open."
+            with open(os.path.join(chapters, "chapter_001.md"), "w", encoding="utf-8") as f:
+                f.write(prose)
+            for name in (
+                "combined_polished.md",
+                "combined_polished_123.md",
+                "combined_original.md",
+                "story_analysis.md",
+                "world_bible.md",
+                "world_bible.json",
+            ):
+                with open(os.path.join(project_dir, name), "w", encoding="utf-8") as f:
+                    f.write("generated")
+            from pipeline.manga import digest, _dir
+            key = digest(prose)
+            for path in (
+                _dir(project_dir, "chapters", f"{key}.json"),
+                _dir(project_dir, "renders", f"{key}_p01.png"),
+                _dir(project_dir, "batch.json"),
+            ):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("{}")
+            with open(_dir(project_dir, "cast.json"), "w", encoding="utf-8") as f:
+                f.write("{}")
+
+            self.assertEqual(client.post("/api/project/resettable/reset").status_code, 200)
+
+            for name in (
+                "combined_polished.md",
+                "combined_polished_123.md",
+                "combined_original.md",
+                "story_analysis.md",
+                "world_bible.md",
+                "world_bible.json",
+            ):
+                self.assertFalse(os.path.exists(os.path.join(project_dir, name)), name)
+            self.assertEqual(os.listdir(chapters), [])
+            self.assertFalse(os.path.exists(_dir(project_dir, "chapters", f"{key}.json")))
+            self.assertFalse(os.path.exists(_dir(project_dir, "renders", f"{key}_p01.png")))
+            self.assertFalse(os.path.exists(_dir(project_dir, "batch.json")))
+            self.assertTrue(os.path.exists(_dir(project_dir, "cast.json")))
+
+            import json
+            with open(os.path.join(project_dir, "state.json"), encoding="utf-8") as f:
+                state = json.load(f)
+            self.assertEqual(state["metadata"]["premise"], "A premise that must survive.")
+            self.assertEqual(state["metadata"]["current_chapter"], 0)
+            self.assertIn("Mira", state["characters"])
+        finally:
+            config.PROJECTS_DIR = old_projects_dir
+            shutil.rmtree(root, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

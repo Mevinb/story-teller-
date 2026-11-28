@@ -26,6 +26,7 @@ const labels: Record<string, string> = {
   WORDS_PER_SCENE_MAX: "Target scene words · maximum",
   LLAMA_MODEL_PATH: "Local GGUF model path",
   LLAMA_N_GPU_LAYERS: "GPU layers",
+  COMFYUI_URL: "ComfyUI server URL (manga renders)",
 };
 export function Settings({
   catalog,

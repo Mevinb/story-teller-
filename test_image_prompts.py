@@ -8,10 +8,12 @@ class Model:
         self.data = data
         self.error = error
         self.calls = 0
+        self.calls_system = ""
 
     def generate(self, **kwargs):
         self.calls += 1
-        assert 'non-explicit' in kwargs['system']
+        self.calls_system = kwargs['system']
+        assert 'non-explicit' in kwargs['system'] or 'consenting adults' in kwargs['system']
         if self.error:
             raise self.error
         return SimpleNamespace(as_json=lambda: self.data)
@@ -22,6 +24,15 @@ def sample():
         {'title': 'Arrival', 'context': 'Maya arrives.', 'characters': ['Maya'], 'prompt': 'Maya stands at a rain-soaked station.'},
         {'title': 'Meeting', 'context': 'Maya meets Arun.', 'characters': ['Arun', 'Maya'], 'prompt': 'Two characters meet under warm lamplight.'}
     ]}
+
+
+def test_adult_genre_drops_the_non_explicit_rule(tmp_path):
+    model = Model(sample())
+    prompts.generate(str(tmp_path), 'A story', model, genre='erotica')
+    assert 'consenting adults' in model.calls_system
+    kept = Model(sample())
+    prompts.generate(str(tmp_path), 'Another story', kept, genre='mystery')
+    assert 'non-explicit' in kept.calls_system
 
 
 def test_references_and_cache(tmp_path):

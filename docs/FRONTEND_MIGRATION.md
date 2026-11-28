@@ -37,23 +37,23 @@ bash scripts/build_frontend.sh
 ```
 
 The launcher rebuilds when frontend source/configuration is newer than the built
-HTML. The npm lockfile records dependency versions. `static/app/` and
+HTML. The pnpm lockfile (`frontend/pnpm-lock.yaml`) records dependency versions. `static/app/` and
 `frontend/node_modules/` are generated, ignored files. Normal UI use needs only
 the Python server after the build. The classic UI also works without Node.
 
 ```bash
 # Development with hot reload; run Flask separately on port 5000.
-npm --prefix frontend run dev
+pnpm --dir frontend run dev
 # Open http://localhost:5173/static/app/
 ```
 
 ## Validation
 
 ```bash
-npm --prefix frontend run build
+pnpm --dir frontend run build
 venv/bin/python -m pytest -q
-npm --prefix frontend exec -- playwright install chromium
-npm --prefix frontend test
+pnpm --dir frontend exec playwright install chromium
+pnpm --dir frontend test
 ```
 
 Browser tests start an isolated Flask server on port 5017. Its stories and `.env`

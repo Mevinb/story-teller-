@@ -22,7 +22,14 @@ export function parseBeats(text: string) {
         ) &&
         !(s.endsWith(":") && s.split(/\s+/).length <= 5),
     )
-    .map((s) => s.replace(/^(?:[-*•]|\d+[).:-]|(?:\*{0,2}(?:step|beat|scene)\s*\d+[\s:.-]*\*{0,2}))\s*/i, "").trim())
+    .map((s) =>
+      s
+        .replace(
+          /^(?:[-*•]|\d+[).:-]|(?:\*{0,2}(?:step|beat|scene)\s*\d+[\s:.-]*\*{0,2}))\s*/i,
+          "",
+        )
+        .trim(),
+    )
     .map((s) => s.replace(/^\*{1,2}(.*?)\*{1,2}\s*:\s*/, "$1: ").trim())
     .filter(Boolean);
 }
@@ -39,7 +46,9 @@ export function Premise({
   const [idea, setIdea] = useState("");
   const [setting, setSetting] = useState("");
   const [themes, setThemes] = useState("");
-  const [mode, setMode] = useState<"continue" | "rearchitect" | "auto">("continue");
+  const [mode, setMode] = useState<"continue" | "rearchitect" | "auto">(
+    "continue",
+  );
   const [targetScope, setTargetScope] = useState<string>("auto");
   const [customBeats, setCustomBeats] = useState<number>(48);
   const [storyGrasp, setStoryGrasp] = useState<{
@@ -118,7 +127,8 @@ export function Premise({
 
       setSteps(result.steps || []);
       if (result.setting && !setting) setSetting(result.setting);
-      if (result.themes && result.themes.length && !themes) setThemes(result.themes.join(", "));
+      if (result.themes && result.themes.length && !themes)
+        setThemes(result.themes.join(", "));
       if (result.story_analysis) {
         setStoryGrasp({
           ...result.story_analysis,
@@ -129,9 +139,13 @@ export function Premise({
         ui.notify(`Generated ${result.steps?.length || 0} narrative beats!`);
         resource.reload();
       } else if (actionType === "expand") {
-        ui.notify(`Expanded timeline to ${result.steps?.length || 0} narrative beats!`);
+        ui.notify(
+          `Expanded timeline to ${result.steps?.length || 0} narrative beats!`,
+        );
       } else if (actionType === "refine") {
-        ui.notify(`Refined flow across all ${result.steps?.length || 0} beats!`);
+        ui.notify(
+          `Refined flow across all ${result.steps?.length || 0} beats!`,
+        );
       }
     });
 
@@ -145,7 +159,13 @@ export function Premise({
           <h2>Story Architect</h2>
 
           <Field label="Strategy">
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "6px" }}>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr 1fr",
+                gap: "6px",
+              }}
+            >
               <button
                 type="button"
                 className={mode === "continue" ? "primary" : ""}
@@ -181,7 +201,9 @@ export function Premise({
               value={targetScope}
               onChange={(e) => setTargetScope(e.target.value)}
             >
-              <option value="auto">⚡ Auto (Match Draft Density & Length)</option>
+              <option value="auto">
+                ⚡ Auto (Match Draft Density & Length)
+              </option>
               <option value="5">Short Story (5 Ch / ~15 Beats)</option>
               <option value="8">Standard Story (8 Ch / ~24 Beats)</option>
               <option value="12">Novella (12 Ch / ~36 Beats)</option>
@@ -189,7 +211,9 @@ export function Premise({
               <option value="20">Extended Novel (20 Ch / ~60 Beats)</option>
               <option value="25">Epic Saga (25 Ch / ~75 Beats)</option>
               <option value="30">Dense Chronicle (30 Ch / ~90 Beats)</option>
-              <option value="40">Massive Manuscript (40 Ch / ~120 Beats)</option>
+              <option value="40">
+                Massive Manuscript (40 Ch / ~120 Beats)
+              </option>
               <option value="50">Mega Narrative (50 Ch / ~150 Beats)</option>
               <option value="custom">Custom Beat Count...</option>
             </select>
@@ -200,9 +224,17 @@ export function Premise({
                   min={6}
                   max={150}
                   value={customBeats}
-                  onChange={(e) => setCustomBeats(Math.max(6, Math.min(150, Number(e.target.value) || 6)))}
+                  onChange={(e) =>
+                    setCustomBeats(
+                      Math.max(6, Math.min(150, Number(e.target.value) || 6)),
+                    )
+                  }
                   placeholder="Beat count (6-150)"
-                  style={{ width: "100%", padding: "6px 10px", fontSize: "0.85rem" }}
+                  style={{
+                    width: "100%",
+                    padding: "6px 10px",
+                    fontSize: "0.85rem",
+                  }}
                 />
               </div>
             )}

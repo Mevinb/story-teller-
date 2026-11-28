@@ -58,8 +58,10 @@ def _sanitize_generate_config(model: str, config_obj):
 def _get_embedder() -> SentenceTransformer:
     """Return a cached SentenceTransformer instance (loaded once per process)."""
     model_name = getattr(config, "EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
-    logger.info("Loading shared SentenceTransformer: %s", model_name)
-    return SentenceTransformer(model_name)
+    return SentenceTransformer(
+        model_name,
+        device=getattr(config, "EMBEDDING_DEVICE", "cpu"),
+    )
 
 
 _API_REQUEST_LOG = []

@@ -108,6 +108,7 @@ class VectorStore:
                     self._cross_encoder = CrossEncoder(
                         model_name,
                         local_files_only=getattr(config, "EMBEDDING_LOCAL_FILES_ONLY", True),
+                        device=getattr(config, "EMBEDDING_DEVICE", "cpu"),
                     )
                 except Exception as exc:
                     logger.warning("Cross-encoder unavailable; using vector scores only: %s", exc)
@@ -123,6 +124,7 @@ class VectorStore:
                 self._model = SentenceTransformer(
                     config.EMBEDDING_MODEL,
                     local_files_only=getattr(config, "EMBEDDING_LOCAL_FILES_ONLY", True),
+                    device=getattr(config, "EMBEDDING_DEVICE", "cpu"),
                 )
                 if hasattr(self._model, "get_embedding_dimension"):
                     self._dimension = self._model.get_embedding_dimension()

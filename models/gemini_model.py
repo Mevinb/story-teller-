@@ -512,7 +512,6 @@ class GeminiModel(ReasoningStreamFilter, LLMInterface):
         )
 
         max_retries = 1 if getattr(self, "_fast_support", False) else 5
-        delay = config.RETRY_BASE_DELAY
         self.last_usage = {}
         emitted = False
         

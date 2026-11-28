@@ -14,16 +14,28 @@ PROJECT_ROOT = os.path.dirname(__file__)
 LLAMA_MODELS_DIR = os.path.abspath(
     os.getenv("LLAMA_MODELS_DIR", os.path.join(PROJECT_ROOT, "models"))
 )
+# Additional directories scanned for .gguf files (os.pathsep- or comma-separated).
+LLAMA_EXTRA_MODEL_DIRS = [
+    d.strip() for d in os.getenv("LLAMA_EXTRA_MODEL_DIRS", "").replace(os.pathsep, ",").split(",") if d.strip()
+]
 LLAMA_MODEL_PATH = os.getenv(
     "LLAMA_MODEL_PATH",
-    os.path.join(LLAMA_MODELS_DIR, "mistral-7b-instruct-v0.2.Q4_K_M.gguf"),
+    os.path.join(LLAMA_MODELS_DIR, "dolphin3.0-llama3.1-8b-q4_k_m.gguf"),
 )
-LLAMA_PROMPT_TEMPLATE = os.getenv("LLAMA_PROMPT_TEMPLATE", "mistral").lower()
+LLAMA_PROMPT_TEMPLATE = os.getenv("LLAMA_PROMPT_TEMPLATE", "chatml").lower()
+LLAMA_SERVER_URL = os.getenv("LLAMA_SERVER_URL", "http://127.0.0.1:8080").rstrip("/")
+# Resolved through PATH unless an absolute path is configured.
+LLAMA_SERVER_BIN = os.getenv("LLAMA_SERVER_BIN", "llama-server")
+
 LLAMA_CPP_PARAMS = {
-    "n_gpu_layers": int(os.getenv("LLAMA_N_GPU_LAYERS", "20")),
+    "n_gpu_layers": int(os.getenv("LLAMA_N_GPU_LAYERS", "999")),
     "n_batch": int(os.getenv("LLAMA_N_BATCH", "512")),
+    "n_ubatch": int(os.getenv("LLAMA_N_UBATCH", "256")),
     "n_threads": int(os.getenv("LLAMA_N_THREADS", str(max(1, (os.cpu_count() or 8) // 2)))),
-    "f16_kv": os.getenv("LLAMA_F16_KV", "true").lower() in ("1", "true", "yes", "on"),
+    "flash_attn": os.getenv("LLAMA_FLASH_ATTN", "true").lower() in ("1", "true", "yes", "on"),
+    "type_k": os.getenv("LLAMA_TYPE_K", "q8_0").lower(),
+    "type_v": os.getenv("LLAMA_TYPE_V", "q8_0").lower(),
+    "f16_kv": os.getenv("LLAMA_F16_KV", "false").lower() in ("1", "true", "yes", "on"),
 }
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
@@ -134,11 +146,12 @@ OPENROUTER_MODELS = [
 
 # ─── Generation Parameters ──────────────────────────────────────────
 LOCAL_MODEL_PARAMS = {
-    "num_ctx": int(os.getenv("LOCAL_NUM_CTX", "4096")),
-    "temperature": float(os.getenv("LOCAL_TEMPERATURE", "0.7")),
+    "num_ctx": int(os.getenv("LOCAL_NUM_CTX", "16384")),
+    "temperature": float(os.getenv("LOCAL_TEMPERATURE", "0.75")),
     "top_p": float(os.getenv("LOCAL_TOP_P", "0.9")),
-    "max_tokens": int(os.getenv("LOCAL_MAX_TOKENS", "1024")),
-    "structured_max_tokens": int(os.getenv("LOCAL_STRUCTURED_MAX_TOKENS", "900")),
+    "min_p": float(os.getenv("LOCAL_MIN_P", "0.05")),
+    "max_tokens": int(os.getenv("LOCAL_MAX_TOKENS", "2048")),
+    "structured_max_tokens": int(os.getenv("LOCAL_STRUCTURED_MAX_TOKENS", "1536")),
 }
 
 CLOUD_MODEL_PARAMS = {
@@ -164,6 +177,7 @@ WORDS_PER_SCENE_MAX = 1000
 # ─── Embedding / Retrieval ──────────────────────────────────────────
 EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 CROSS_ENCODER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+EMBEDDING_DEVICE = os.getenv("EMBEDDING_DEVICE", "cpu")
 # Keep story generation usable when a machine is offline or a Hugging Face
 # model was not downloaded yet. Set this to false to permit first-run downloads.
 EMBEDDING_LOCAL_FILES_ONLY = os.getenv("EMBEDDING_LOCAL_FILES_ONLY", "true").lower() in (
@@ -172,7 +186,7 @@ EMBEDDING_LOCAL_FILES_ONLY = os.getenv("EMBEDDING_LOCAL_FILES_ONLY", "true").low
 CHUNK_SIZE = 400          # tokens per chunk
 CHUNK_OVERLAP = 50        # token overlap between chunks
 TOP_K_RETRIEVAL = 4       # number of chunks to retrieve
-CONTEXT_TOKEN_BUDGET = 2048  # max tokens for assembled context
+CONTEXT_TOKEN_BUDGET = int(os.getenv("CONTEXT_TOKEN_BUDGET", "8192"))  # max tokens for assembled context
 # Maximum number of query embeddings to cache in memory (LRU eviction).
 # Each entry is ~1.5KB (384-dim float32 vector). 1024 entries ≈ 1.5MB.
 EMBEDDING_CACHE_MAX_SIZE = int(os.getenv("EMBEDDING_CACHE_MAX_SIZE", "1024"))
@@ -261,4 +275,7 @@ SSE_QUEUE_MAXSIZE = int(os.getenv("SSE_QUEUE_MAXSIZE", "1000"))
 # ─── Vision Module Configuration ─────────────────────────────────────
 VISION_BACKEND = os.getenv("VISION_BACKEND", "local").lower()
 OLLAMA_VISION_URL = os.getenv("OLLAMA_VISION_URL", "http://localhost:11434")
+COMFYUI_URL = os.getenv("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
+# Started with "--port <COMFYUI_URL port>" when a manga batch finds a local ComfyUI offline.
+COMFYUI_LAUNCHER = os.path.expanduser(os.getenv("COMFYUI_LAUNCHER", "~/.local/bin/comfyui"))
 OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "moondream")

@@ -87,8 +87,17 @@ class SchedulerTests(unittest.TestCase):
         self.reserve(input=150, output=10)
         self.assertIsNone(self.reserve(input=100, output=10)[0])
 
-    def test_oversized_request_is_explicit(self):
-        with self.assertRaises(QuotaDeferred): self.reserve(input=800, output=800)
+    def test_oversized_per_minute_request_is_admitted_when_window_empty(self):
+        # Per-minute ceilings are conservative estimates; an oversized prompt is
+        # admitted alone instead of being deferred forever.
+        self.assertIsNotNone(self.reserve(input=800, output=800)[0])
+        self.assertIsNone(self.reserve(input=1, output=1)[0])
+
+    def test_oversized_daily_request_is_explicit(self):
+        self.q.limits['tpd'] = 1000
+        with self.assertRaises(QuotaDeferred) as ctx:
+            self.reserve(input=800, output=800)
+        self.assertEqual(ctx.exception.wait_seconds, 86400.0)
 
     def test_fifo_waiter_and_cancel_cleanup(self):
         a, _, _ = self.reserve(ticket='first')

@@ -18,6 +18,16 @@ import config
 
 logger = logging.getLogger(__name__)
 
+_META_LEAK_FAST_RE = re.compile(
+    r"\b(?:The\s+chapter\s+number[^\n.!?]*?clear\s+indication|"
+    r"ongoing\s+narrative(?:'s)?\s+progression|"
+    r"as\s+(?:the|this)\s+chapter\s+(?:begins|ends|progresses)|"
+    r"in\s+(?:the|this)\s+upcoming\s+chapter|"
+    r"as\s+(?:the|this)\s+scene\s+(?:ends|concludes)|"
+    r"author's\s+note|scene\s+break\s+ends)\b",
+    re.IGNORECASE,
+)
+
 CONSISTENCY_SYSTEM = (
     "You are a Consistency Engine — a strict but context-aware narrative validator.\n"
     "Your ONLY job is to compare generated fiction text against established story facts.\n"
@@ -53,7 +63,9 @@ VALIDATE_PROMPT = (
     "3. Location errors (character in wrong place)\n"
     "4. Timeline conflicts (events out of order)\n"
     "5. Missing or contradicted facts\n"
-    "6. Character evolution and personality/emotion shifts that are justified in-scene\n\n"
+    "6. Character evolution and personality/emotion shifts that are justified in-scene\n"
+    "7. Unannounced/Hallucinated characters: Flag as blocking if new named characters appear or take over key actions when not listed in the scene plan.\n"
+    "8. Pronoun and gender drift: Flag if a character's established pronouns (e.g. he/him vs she/her) or identity drift without narrative cause.\n\n"
     "The scene plan is the intended next beat. The established state is the continuity before the scene.\n"
     "If the scene plan requires a new location or situation, accept it only when the generated scene shows\n"
     "a plausible transition from the established state. Flag the scene if it ignores the required plan.\n"
@@ -96,7 +108,7 @@ VALIDATE_PROMPT_COMPACT = (
     "SCENE:\n{scene_text}\n\n"
     "PLAN:\n{scene_plan}\n\n"
     "STATE:\n{state_context}\n\n"
-    "Check: character, relationship, location, timeline, logic contradictions. "
+    "Check: character, relationship, location, timeline, logic contradictions, unannounced characters, and pronoun drift. "
     "Required key events must happen on-page; aftermath-only scenes for required events are blocking logic errors. "
     "If emotional/personality/sexual status changes are shown in-scene, treat as state_updates (non-blocking). "
     "Return JSON: is_consistent, issues[{{type,detail,severity,blocking,suggestion,nearest_paragraph}}], state_updates."
@@ -201,6 +213,105 @@ class ConsistencyEngine(AgentContract):
             "next_action": "decision" if has_blocking else "editor",
         }
 
+    def fast_validate(self, scene_text: str, scene_plan: dict = None) -> list[dict]:
+        """
+        Run deterministic fast-pass checks:
+        1. Missing required characters.
+        2. Unannounced speaking characters (hallucinated NPCs).
+        3. Meta-narrative leaks.
+        4. Missing required beats.
+        """
+        fast_issues = []
+        scene_chars = scene_plan.get("characters_present", []) if scene_plan else []
+        text_lower = scene_text.lower()
+
+        # Pronoun sets for pronoun-aware detection
+        _PRONOUNS_SHE = {"she", "her", "hers", "herself"}
+        _PRONOUNS_HE = {"he", "him", "his", "himself"}
+        _PRONOUNS_THEY = {"they", "them", "their", "themselves"}
+        _ALL_PRONOUNS = _PRONOUNS_SHE | _PRONOUNS_HE | _PRONOUNS_THEY
+
+        # 1. Count how many characters are missing by name
+        missing_by_name = []
+        for char in scene_chars:
+            if len(char) <= 3:
+                continue
+            name_variants = self._character_name_variants(char)
+            found = any(variant in text_lower for variant in name_variants)
+            if not found:
+                missing_by_name.append(char)
+
+        if missing_by_name:
+            prose_words = set(re.findall(r"[a-z']+", text_lower))
+            has_pronouns = bool(prose_words & _ALL_PRONOUNS)
+
+            if len(scene_chars) == 1 and has_pronouns:
+                missing_by_name = []
+            elif len(missing_by_name) == 1 and len(scene_chars) >= 2 and has_pronouns:
+                char = missing_by_name[0]
+                fast_issues.append({
+                    "type": "character_contradiction",
+                    "detail": f"Character '{char}' may only be referenced by pronouns (name not found explicitly).",
+                    "severity": "low",
+                    "blocking": False,
+                    "suggestion": f"Consider adding a direct name reference to '{char}' for clarity."
+                })
+                missing_by_name = []
+
+        for char in missing_by_name:
+            fast_issues.append({
+                "type": "character_contradiction",
+                "detail": f"Required character '{char}' is completely missing from the generated scene text.",
+                "severity": "high",
+                "blocking": True,
+                "suggestion": f"Rewrite to include '{char}' (use their name or clear reference)."
+            })
+
+        # 2. Check for unannounced speaking characters (hallucinated NPCs taking over beats)
+        speaker_pattern = re.compile(
+            r'(?:["\']\s*,\s*|\.\s*["\']\s*|\b)([A-Z][a-z]{2,})\s+(?:said|replied|asked|called|whispered|demanded|yelled|shouted|murmured|urged|exclaimed)\b'
+        )
+        known_name_variants = set()
+        for char in scene_chars:
+            known_name_variants.update(self._character_name_variants(char))
+
+        _COMMON_SUBJECTS = {
+            "he", "she", "they", "it", "someone", "anyone", "everyone", "nobody",
+            "one", "who", "voice", "man", "woman", "boy", "girl", "figure", "stranger",
+            "captain", "commander", "doctor", "unit", "both", "neither", "either"
+        }
+        for match in speaker_pattern.finditer(scene_text):
+            speaker = match.group(1)
+            if speaker.lower() in _COMMON_SUBJECTS:
+                continue
+            if not any(speaker.lower() in variant for variant in known_name_variants):
+                fast_issues.append({
+                    "type": "character_contradiction",
+                    "detail": f"Unannounced character '{speaker}' is speaking in the scene but is not listed in characters_present.",
+                    "severity": "high",
+                    "blocking": True,
+                    "suggestion": f"Remove unannounced character '{speaker}' and have the assigned characters perform the actions.",
+                })
+                break
+
+        # 3. Check for meta-narrative leaks
+        meta_hits = _META_LEAK_FAST_RE.findall(scene_text)
+        if meta_hits:
+            fast_issues.append({
+                "type": "logic_error",
+                "detail": f"Scene contains meta-narrative leakage: '{meta_hits[0]}'.",
+                "severity": "high",
+                "blocking": True,
+                "suggestion": "Remove all meta-commentary, chapter progression remarks, or author notes.",
+            })
+
+        # 4. Check Missing Beats (Logic Error)
+        beat_issues = self._check_beat_presence(scene_text, scene_plan or {})
+        if beat_issues:
+            fast_issues.extend(beat_issues)
+
+        return fast_issues
+
     def validate(
         self,
         scene_text: str,
@@ -233,68 +344,7 @@ class ConsistencyEngine(AgentContract):
         state_context_limit = 900 if self._compact_mode else 2000
 
         # ── Fast Pass: Deterministic Checks ──────────────────────────────────
-        fast_issues = []
-        
-        # 1. Check Character Mismatch (Missing required characters)
-        scene_chars = scene_plan.get("characters_present", []) if scene_plan else []
-        text_lower = scene_text.lower()
-
-        # Pronoun sets for pronoun-aware detection
-        _PRONOUNS_SHE = {"she", "her", "hers", "herself"}
-        _PRONOUNS_HE = {"he", "him", "his", "himself"}
-        _PRONOUNS_THEY = {"they", "them", "their", "themselves"}
-        _ALL_PRONOUNS = _PRONOUNS_SHE | _PRONOUNS_HE | _PRONOUNS_THEY
-
-        # Count how many characters are missing by name
-        missing_by_name = []
-        for char in scene_chars:
-            if len(char) <= 3:
-                continue
-            name_variants = self._character_name_variants(char)
-            found = any(variant in text_lower for variant in name_variants)
-            if not found:
-                missing_by_name.append(char)
-
-        # Smart pronoun-aware filtering:
-        # - If only 1 character is in the scene and the prose has pronouns,
-        #   the writer likely used pronouns throughout. Allow it.
-        # - If multiple characters are listed but only 1 is missing, and the
-        #   prose has enough pronoun density, allow it (likely pronoun reference).
-        if missing_by_name:
-            prose_words = set(re.findall(r"[a-z']+", text_lower))
-            has_pronouns = bool(prose_words & _ALL_PRONOUNS)
-
-            if len(scene_chars) == 1 and has_pronouns:
-                # Single-character scene with pronoun usage — not truly missing
-                missing_by_name = []
-            elif len(missing_by_name) == 1 and len(scene_chars) >= 2 and has_pronouns:
-                # Only 1 character missing by name in a multi-char scene,
-                # and pronouns are present — likely pronoun reference.
-                # Downgrade from blocking to non-blocking.
-                char = missing_by_name[0]
-                fast_issues.append({
-                    "type": "character_contradiction",
-                    "detail": f"Character '{char}' may only be referenced by pronouns (name not found explicitly).",
-                    "severity": "low",
-                    "blocking": False,
-                    "suggestion": f"Consider adding a direct name reference to '{char}' for clarity."
-                })
-                missing_by_name = []
-
-        for char in missing_by_name:
-            fast_issues.append({
-                "type": "character_contradiction",
-                "detail": f"Required character '{char}' is completely missing from the generated scene text.",
-                "severity": "high",
-                "blocking": True,
-                "suggestion": f"Rewrite to include '{char}' (use their name or clear reference)."
-            })
-                
-        # 2. Check Missing Beats (Logic Error)
-        beat_issues = self._check_beat_presence(scene_text, scene_plan or {})
-        if beat_issues:
-            fast_issues.extend(beat_issues)
-            
+        fast_issues = self.fast_validate(scene_text, scene_plan)
         if fast_issues:
             logger.warning(f"Fast validation failed with {len(fast_issues)} issues. Skipping LLM critic.")
             return {
@@ -529,7 +579,10 @@ class ConsistencyEngine(AgentContract):
         if self._semantic_encoder is None:
             try:
                 from sentence_transformers import SentenceTransformer
-                self._semantic_encoder = SentenceTransformer(config.EMBEDDING_MODEL)
+                self._semantic_encoder = SentenceTransformer(
+                    config.EMBEDDING_MODEL,
+                    device=getattr(config, "EMBEDDING_DEVICE", "cpu"),
+                )
                 logger.info("Loaded semantic encoder for beat validation: %s", config.EMBEDDING_MODEL)
             except Exception as e:
                 logger.warning("Could not load semantic encoder: %s. Falling back to keyword matching.", e)

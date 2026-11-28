@@ -15,6 +15,8 @@ import { Combine } from "./views/Combine";
 import { Bible } from "./views/Bible";
 import { Logs } from "./views/Logs";
 import { Vision } from "./views/Vision";
+import { Manga } from "./views/Manga";
+import { StoryPages } from "./views/StoryPages";
 import { Settings } from "./views/Settings";
 
 const storyViews: { id: View; label: string }[] = [
@@ -22,6 +24,8 @@ const storyViews: { id: View; label: string }[] = [
   { id: "generate", label: "Auto studio" },
   { id: "manual", label: "Manual studio" },
   { id: "reader", label: "Reader" },
+  { id: "manga", label: "Manga" },
+  { id: "page-prompts", label: "Page prompts" },
   { id: "combine", label: "Polish" },
   { id: "bible", label: "Story bible" },
   { id: "logs", label: "Activity" },
@@ -242,6 +246,7 @@ function Workspace({
   const activity = useResource<Activity>(projectUrl(project, "/activity"));
   const [visited, setVisited] = useState(new Set<View>([view]));
   const [brief, setBrief] = useState("");
+  const [mangaChapter, setMangaChapter] = useState<{ number: number }>();
   useEffect(() => {
     setVisited((old) => new Set([...old, view]));
   }, [view]);
@@ -274,7 +279,21 @@ function Workspace({
         project={project}
         active={view === "reader"}
         onResume={() => navigate("manual")}
+        onManga={(chapter) => {
+          setMangaChapter({ number: chapter });
+          navigate("manga");
+        }}
       />
+    ),
+    manga: (
+      <Manga
+        project={project}
+        active={view === "manga"}
+        chapter={mangaChapter}
+      />
+    ),
+    "page-prompts": (
+      <StoryPages project={project} active={view === "page-prompts"} />
     ),
     combine: <Combine project={project} catalog={catalog} stream={combine} />,
     bible: <Bible project={project} active={view === "bible"} />,

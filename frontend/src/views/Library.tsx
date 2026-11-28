@@ -1,7 +1,14 @@
 import { useState } from "react";
 import type { Project, View } from "../types";
-import { useResource } from "../hooks";
-import { Empty, ErrorNotice, Loading, PageTitle } from "../components/ui";
+import { projectUrl, send } from "../api";
+import { useAction, useResource } from "../hooks";
+import {
+  Empty,
+  ErrorNotice,
+  Loading,
+  PageTitle,
+  useUi,
+} from "../components/ui";
 export function Library({
   open,
   create,
@@ -10,6 +17,8 @@ export function Library({
   create: () => void;
 }) {
   const resource = useResource<{ projects: Project[] }>("/api/projects");
+  const action = useAction(),
+    ui = useUi();
   const [search, setSearch] = useState(""),
     [genre, setGenre] = useState("");
   const projects = resource.data?.projects || [];
@@ -61,6 +70,7 @@ export function Library({
         <button onClick={resource.reload}>Refresh</button>
       </div>
       <ErrorNotice error={resource.error} retry={resource.reload} />
+      <ErrorNotice error={action.error} />
       {resource.loading && <Loading />}
       {!resource.loading && !resource.error && !filtered.length && (
         <Empty
@@ -104,6 +114,25 @@ export function Library({
               </button>
               <button onClick={() => open(p.name, "reader")}>Read</button>
               <button onClick={() => open(p.name, "edit")}>Details</button>
+              <button
+                className="danger"
+                disabled={action.busy}
+                onClick={() =>
+                  action.run(async () => {
+                    if (
+                      await ui.confirm(
+                        `Reset “${p.title}” to a blank first chapter? Every chapter and all generated story data will be erased — the premise, characters and story details stay.`,
+                      )
+                    ) {
+                      await send(projectUrl(p.name, "/reset"));
+                      ui.notify(`“${p.title}” is back to a fresh start.`);
+                      resource.reload();
+                    }
+                  })
+                }
+              >
+                Reset
+              </button>
             </div>
           </article>
         ))}

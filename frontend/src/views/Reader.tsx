@@ -15,10 +15,12 @@ import { ImagePrompts } from "../components/ImagePrompts";
 export function Reader({
   project,
   onResume,
+  onManga,
   active,
 }: {
   project: string;
   onResume: () => void;
+  onManga: (chapter: number) => void;
   active: boolean;
 }) {
   const list = useResource<{ chapters: Chapter[] }>(
@@ -232,9 +234,14 @@ export function Reader({
                         </button>
                       </>
                     ) : (
-                      <button onClick={() => setEditing(true)}>
-                        Edit chapter
-                      </button>
+                      <>
+                        <button onClick={() => setEditing(true)}>
+                          Edit chapter
+                        </button>
+                        <button onClick={() => onManga(number)}>
+                          Manga pages
+                        </button>
+                      </>
                     )}
                   </div>
                   {editing ? (

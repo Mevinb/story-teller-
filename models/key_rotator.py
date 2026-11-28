@@ -348,10 +348,6 @@ class KeyRotator:
                 # All accounts are either cooling down or exhausted
                 return None
 
-            if proactive_rotate and len(healthy_accounts) > 1:
-                # Advance pointer
-                self._current_idx = (self._current_idx + 1) % len(self._accounts)
-
             n = len(self._accounts)
 
             if self.strategy == "least_loaded":
@@ -385,8 +381,12 @@ class KeyRotator:
                 return best
 
             # Default: round_robin
+            # least_loaded / least_recently_used already spread load through
+            # their tie-breakers; only round_robin advances the pointer, so a
+            # fresh pool starts on account #1.
+            if proactive_rotate and len(healthy_accounts) > 1:
+                self._current_idx = (self._current_idx + 1) % n
             # Scan starting from _current_idx for the first available healthy key
-            n = len(self._accounts)
             for step in range(n):
                 candidate_idx = (self._current_idx + step) % n
                 candidate = self._accounts[candidate_idx]

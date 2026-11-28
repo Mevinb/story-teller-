@@ -256,6 +256,28 @@ test("library filters and mobile layout have no horizontal overflow", async ({
   });
 });
 
+test("library reset asks for confirmation before clearing the story", async ({
+  page,
+}) => {
+  await fixtures(page);
+  let resets = 0;
+  await page.route("**/api/project/atlas/reset", async (route) => {
+    resets++;
+    await route.fulfill({ json: { status: "ok" } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.getByRole("button", { name: "Keep working" }).click();
+  expect(resets).toBe(0);
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm" }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "fresh start" }),
+  ).toBeVisible();
+  expect(resets).toBe(1);
+});
+
 test("reader saves selected chapter and renders prompts as text", async ({
   page,
 }) => {
@@ -575,4 +597,524 @@ test("reader refreshes its chapters when returning from another workspace", asyn
   expanded = true;
   await page.getByRole("button", { name: "Reader", exact: true }).click();
   await expect(page.getByRole("button", { name: /Chapter 2/ })).toBeVisible();
+});
+
+test("whole story page prompts support generation, pause, chapter filtering and exports", async ({
+  page,
+}) => {
+  await fakeStreams(page);
+  const options = {
+    color: "color",
+    reading: "rtl",
+    aspect: "2:3",
+    panels_per_page: 4,
+  };
+  const idle = {
+    status: "idle",
+    settings: options,
+    stale: false,
+    pages: [],
+    warnings: [],
+  };
+  await fixtures(page, { "/api/project/atlas/page-prompts": idle });
+  const pagePrompt = (number: number, chapter: number) => ({
+    number,
+    chapter,
+    scene: 1,
+    adaptation: {
+      approach: chapter === 1 ? "exterior" : "conversation",
+      note: "A quiet view carries the story forward.",
+    },
+    prompt: `Create a photographic graphic novel page ${number}. Realistic people in the archive.`,
+    layout: { tiers: 1, boxes: [{ panel: 1, x: 0, y: 0, w: 1, h: 1 }] },
+    references: [
+      {
+        name: "Mira",
+        image: 1,
+        file: "refs/mira.png",
+        available: true,
+        has_reference: true,
+      },
+    ],
+  });
+  let result: Record<string, unknown> = idle;
+  const posts: unknown[] = [];
+  await page.route("**/api/project/atlas/page-prompts", async (route) => {
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON();
+      posts.push(body);
+      result = {
+        ...idle,
+        status: body.action === "stop" ? "stopped" : "running",
+        settings: body.settings || options,
+        scenes_total: 2,
+        scenes_done: 1,
+        chapters: 2,
+        pages: [pagePrompt(1, 1)],
+        message: "One scene saved.",
+      };
+    }
+    await route.fulfill({ json: result });
+  });
+  await page.goto("/#view=page-prompts&project=atlas");
+  await expect(
+    page.getByRole("heading", { name: "Your story, frame by frame." }),
+  ).toBeVisible();
+  await page.getByLabel("Reading order", { exact: true }).selectOption("ltr");
+  await page.getByLabel("Panels per page").selectOption("5");
+  await page
+    .getByRole("button", { name: "Generate whole story prompts" })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Stop after current scene" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Photography", { exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Stop after current scene" }).click();
+  await expect(
+    page.getByRole("button", { name: "Resume page prompts" }),
+  ).toBeVisible();
+  result = {
+    ...result,
+    status: "ready",
+    scenes_done: 2,
+    pages: [pagePrompt(1, 1), pagePrompt(2, 2)],
+  };
+  await page.reload();
+  await expect(
+    page.getByRole("article", { name: "Page prompt 2", exact: true }),
+  ).toBeVisible();
+  await page.getByLabel("Show chapters").selectOption("2");
+  await expect(
+    page.getByRole("article", { name: "Page prompt 1", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("article", { name: "Page prompt 2", exact: true }),
+  ).toContainText("Chapter 2");
+  await expect(
+    page.getByRole("link", { name: "Prompts + references", exact: true }),
+  ).toHaveAttribute(
+    "href",
+    "/api/project/atlas/page-prompts/export?format=zip",
+  );
+  await expect(
+    page.getByRole("link", { name: "Download prompts", exact: true }),
+  ).toHaveAttribute(
+    "href",
+    "/api/project/atlas/page-prompts/export?format=text",
+  );
+  await expect(
+    page.getByRole("link", { name: "Image 1: Mira" }),
+  ).toHaveAttribute("href", "/api/project/atlas/manga/cast/Mira/reference");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByRole("button", { name: "Copy page prompt" }).click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toContain("page 2");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    page.getByRole("heading", { name: "Your story, frame by frame." }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+  await page.screenshot({
+    path: "test-results/story-pages-mobile.png",
+    fullPage: true,
+  });
+  result = { ...result, stale: true };
+  await page.reload();
+  await expect(
+    page.getByText("The story or cast has changed.", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Download prompts", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Copy page prompt" }).first(),
+  ).toBeDisabled();
+  expect(posts).toEqual([
+    {
+      action: "start",
+      settings: { ...options, reading: "ltr", panels_per_page: 5 },
+    },
+    { action: "stop" },
+  ]);
+});
+
+test("manga view storyboards chapters, switches prompt formats, and edits the cast", async ({
+  page,
+}) => {
+  const identity = {
+    age_range: "30s",
+    gender: "female",
+    face: "",
+    hair: "",
+    eyes: "",
+    skin: "",
+    build: "",
+    height: "",
+    distinctive_marks: "",
+  };
+  const style = {
+    color: "bw",
+    reading: "rtl",
+    aspect: "2:3",
+    panels_per_page: 5,
+    art_style: "clean manga line art",
+    style_tags: "manga",
+    negative: "lowres",
+    comfy: {
+      checkpoint: "NoobAI-XL-v1.1.safetensors",
+      steps: 28,
+      cfg: 5,
+      sampler: "euler_ancestral",
+      scheduler: "normal",
+      page_width: 1600,
+      page_height: 2400,
+      border: 8,
+      gutter: 24,
+      seed_offset: 0,
+    },
+  };
+  const lora = { name: "", strength: 0.8, trigger: "" };
+  const lettered = {
+    page: 1,
+    file: "x_p01_lettered.png",
+    url: "/api/project/atlas/manga/chapter/2/render/x_p01_lettered.png?v=1",
+    stale: true,
+    warnings: ["Panel 1 uses a render made before its last edit."],
+    bubbles: [
+      { panel: 1, line: 0, type: "narration", x: 0.7, y: 0.1, w: 0.2, h: 0.1 },
+    ],
+    panels: [{ x: 0, y: 0, w: 1, h: 1 }],
+  };
+  const panel = {
+    index: 1,
+    size: "large",
+    shot: "establishing",
+    angle: "high",
+    setting: "archive",
+    lighting: "lamplight",
+    description: "The archive at night.",
+    characters: [
+      { name: "Mira", expression: "", pose: "", action: "", outfit: "" },
+    ],
+    extras: "",
+    dialogue: [{ speaker: "", type: "narration", text: "Night fell." }],
+    natural: "Single manga panel of the archive at night.",
+    tags: {
+      positive: "manga, monochrome, scenery",
+      negative: "lowres, nsfw",
+      references: [{ name: "Mira", file: "refs/mira.png" }],
+    },
+  };
+  const chapter = {
+    status: "ready",
+    error: "",
+    title: "Chapter 2",
+    scene_count: 1,
+    scenes: [{ index: 0, excerpt: "The coastline shifted.", pages: 1 }],
+    warnings: [],
+    pages: [
+      {
+        number: 1,
+        scene: 0,
+        page_turn_hook: "The map moves.",
+        layout: {
+          tiers: 1,
+          boxes: [
+            {
+              panel: 1,
+              x: 0,
+              y: 0,
+              w: 1,
+              h: 1,
+              position: "full page",
+            },
+          ],
+        },
+        references: [
+          {
+            image: 1,
+            name: "Mira",
+            file: "refs/mira.png",
+            has_reference: true,
+          },
+        ],
+        natural: "Create one complete manga page. Image 1 = Mira.",
+        lettering: "Panel 1 [narration] Narration: Night fell.",
+        panels: [panel],
+      },
+    ],
+  };
+  const batch = {
+    status: "stopped",
+    chapter: 1,
+    chapters: 9,
+    chapter_index: 1,
+    page: 3,
+    pages: 12,
+    pages_done: 2,
+    pages_rendered: 2,
+    message: "Stopped. Press Start to resume.",
+    error: "",
+    skipped: ["Chapter 4: storyboard failed (quota)"],
+  };
+  await fixtures(page, {
+    "/api/project/atlas/manga/batch": { batch },
+    "/api/project/atlas/manga": {
+      cast: [
+        {
+          name: "Mira",
+          reference: "refs/mira.png",
+          identity,
+          identity_tags: ["black hair"],
+          notes: "",
+          analyzed_with: "cloud",
+          lora,
+        },
+      ],
+      style,
+    },
+    "/api/manga/comfy/status": {
+      reachable: true,
+      url: "http://127.0.0.1:8188",
+      error: "",
+      checkpoints: ["NoobAI-XL-v1.1.safetensors"],
+      loras: ["owo_mira.safetensors"],
+      samplers: ["euler_ancestral"],
+      schedulers: ["normal"],
+    },
+    "/api/project/atlas/manga/chapter/2/render": {
+      reachable: true,
+      jobs: [
+        {
+          key: "p01",
+          page: 1,
+          panel: null,
+          status: "done",
+          error: "",
+          stale: false,
+          url: "/api/project/atlas/manga/chapter/2/render/x_p01.png",
+        },
+      ],
+      lettered: [lettered],
+    },
+    "/api/project/atlas/manga/chapter/2": chapter,
+  });
+  const requests: { method: string; path: string; body: unknown }[] = [];
+  await page.route(
+    /\/api\/project\/atlas\/manga\/(cast\/Mira|style|batch|chapter\/2(\/render|\/edit|\/lettered)?)$/,
+    async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") return route.fallback();
+      const path = new URL(request.url()).pathname;
+      requests.push({
+        method: request.method(),
+        path,
+        body: request.postDataJSON(),
+      });
+      const edited = path.endsWith("/edit");
+      await route.fulfill({
+        status: request.method() === "POST" && !edited ? 202 : 200,
+        json: path.endsWith("/batch")
+          ? {
+              batch: {
+                ...batch,
+                status:
+                  request.postDataJSON().action === "start"
+                    ? "running"
+                    : "stopping",
+                message: "Rendering chapter 1 page 3 in ComfyUI…",
+              },
+            }
+          : path.endsWith("/style")
+            ? { style: { ...style, reading: "ltr" } }
+            : edited
+              ? chapter
+              : path.endsWith("/lettered")
+                ? { lettered: { ...lettered, stale: false } }
+                : { status: "generating", entry: {} },
+      });
+    },
+  );
+  await page.goto("/#view=reader&project=atlas");
+  await page.getByRole("button", { name: "Chapter 2", exact: false }).click();
+  await page.getByRole("button", { name: "Manga pages", exact: true }).click();
+  await expect(
+    page.getByRole("combobox", { name: "Chapter", exact: true }),
+  ).toHaveValue("2");
+  const maker = page.getByRole("region", { name: "Make manga" });
+  await expect(maker).toContainText(
+    "Chapter 1 (1 of 9) · page 3 of 12 · Stopped. Press Start to resume. · 2 pages done",
+  );
+  await expect(maker.getByRole("button", { name: "Stop" })).toBeDisabled();
+  await maker.getByText("Skipped chapters (1)").click();
+  await expect(maker).toContainText("Chapter 4: storyboard failed (quota)");
+  await maker.getByRole("button", { name: "Resume making manga" }).click();
+  await expect(maker).toContainText("Rendering chapter 1 page 3 in ComfyUI…");
+  await maker.getByRole("button", { name: "Stop" }).click();
+  await expect(maker).toContainText("Stopping after this step");
+  const card = page.getByRole("article", { name: "Page 1" });
+  await expect(card).toContainText("Image 1 = Mira.");
+  await expect(card.getByText("Image 1: Mira")).toBeVisible();
+  await page.getByRole("button", { name: "SD tags", exact: true }).click();
+  await expect(card).toContainText("manga, monochrome, scenery");
+  await expect(card).toContainText("Negative prompt: lowres, nsfw");
+  await page.getByRole("button", { name: "Regenerate pages" }).click();
+  await expect(page.getByText("Hand edits to these pages")).toBeVisible();
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await page.getByText("Scenes (1)").click();
+  await page.getByRole("button", { name: "Regenerate scene 1" }).click();
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(
+    page.getByRole("link", { name: "Download bundle" }),
+  ).toHaveAttribute(
+    "href",
+    "/api/project/atlas/manga/chapter/2/export?format=zip",
+  );
+  await expect(
+    page.getByText("ComfyUI connected at http://127.0.0.1:8188"),
+  ).toBeVisible();
+  await expect(card.getByText("Page 1: done")).toBeVisible();
+  await expect(
+    card.getByRole("img", { name: "Page 1 render", exact: true }),
+  ).toHaveAttribute(
+    "src",
+    "/api/project/atlas/manga/chapter/2/render/x_p01.png",
+  );
+  await expect(
+    card.getByRole("link", { name: "Page workflow" }),
+  ).toHaveAttribute(
+    "href",
+    "/api/project/atlas/manga/chapter/2/workflow?page=1",
+  );
+  await card.getByRole("button", { name: "Render page 1 in ComfyUI" }).click();
+  await card.getByText("Render single panels").click();
+  await card.getByRole("button", { name: "Render panel 1" }).click();
+  await card.getByText("Edit panels").click();
+  const editor = card.getByRole("group", { name: "Panel 1 editor" });
+  await expect(editor).toContainText("auto seed");
+  await expect(
+    editor.getByRole("button", { name: "Delete panel 1" }),
+  ).toBeDisabled();
+  await editor.getByRole("button", { name: "Edit panel 1" }).click();
+  await editor.getByLabel("Lighting").fill("moonlight");
+  await editor.getByLabel("Mira expression").fill("wary");
+  await editor.getByLabel("Line 1 text").fill("Night fell hard.");
+  await editor.getByRole("button", { name: "Save panel 1" }).click();
+  await editor.getByRole("button", { name: "Cancel" }).click();
+  await editor.getByRole("button", { name: "Reroll panel 1" }).click();
+  await expect(
+    card.getByText("changed since this page was lettered"),
+  ).toBeVisible();
+  await expect(card.getByText("uses a render made before")).toBeVisible();
+  await expect(
+    card.getByRole("img", { name: "Lettered page 1" }),
+  ).toHaveAttribute("src", lettered.url);
+  await card.getByRole("button", { name: "Re-letter page 1" }).click();
+  await card
+    .getByRole("button", { name: "Move panel 1 narration 1" })
+    .press("ArrowDown");
+  await expect.poll(() => requests.length).toBe(11);
+  await page.getByRole("button", { name: "Cast sheet" }).click();
+  const mira = page.getByRole("article", { name: "Cast: Mira" });
+  await mira.getByLabel("hair", { exact: true }).fill("long black braid");
+  await mira.getByLabel("ComfyUI LoRA").selectOption("owo_mira.safetensors");
+  await mira.getByLabel("LoRA trigger word").fill("owo_mira");
+  await mira.getByRole("button", { name: "Save Mira" }).click();
+  await page.getByRole("button", { name: "style", exact: true }).click();
+  await page.getByLabel("Reading direction").selectOption("ltr");
+  await page.getByRole("button", { name: "Save style" }).click();
+  await expect(page.getByText("Manga style saved.")).toBeVisible();
+  expect(requests).toEqual([
+    {
+      method: "POST",
+      path: "/api/project/atlas/manga/batch",
+      body: { action: "start" },
+    },
+    {
+      method: "POST",
+      path: "/api/project/atlas/manga/batch",
+      body: { action: "stop" },
+    },
+    { method: "POST", path: "/api/project/atlas/manga/chapter/2", body: {} },
+    {
+      method: "POST",
+      path: "/api/project/atlas/manga/chapter/2",
+      body: { scene: 0 },
+    },
+    {
+      method: "POST",
+      path: "/api/project/atlas/manga/chapter/2/render",
+      body: { page: 1 },
+    },
+    {
+      method: "POST",
+      path: "/api/project/atlas/manga/chapter/2/render",
+      body: { page: 1, panel: 1 },
+    },
+    {
+      method: "POST",
+      path: "/api/project/atlas/manga/chapter/2/edit",
+      body: {
+        op: "update",
+        page: 1,
+        panel: 1,
+        size: "large",
+        shot: "establishing",
+        angle: "high",
+        setting: "archive",
+        lighting: "moonlight",
+        description: "The archive at night.",
+        extras: "",
+        characters: [{ ...panel.characters[0], expression: "wary" }],
+        dialogue: [
+          { speaker: "", type: "narration", text: "Night fell hard." },
+        ],
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/project/atlas/manga/chapter/2/edit",
+      body: { op: "reroll", page: 1, panel: 1 },
+    },
+    {
+      method: "POST",
+      path: "/api/project/atlas/manga/chapter/2/lettered",
+      body: { page: 1 },
+    },
+    {
+      method: "POST",
+      path: "/api/project/atlas/manga/chapter/2/edit",
+      body: {
+        op: "update",
+        page: 1,
+        panel: 1,
+        dialogue: [{ ...panel.dialogue[0], pos: [0.8, 0.17] }],
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/project/atlas/manga/chapter/2/lettered",
+      body: { page: 1 },
+    },
+    {
+      method: "PUT",
+      path: "/api/project/atlas/manga/cast/Mira",
+      body: {
+        identity: { ...identity, hair: "long black braid" },
+        identity_tags: ["black hair"],
+        notes: "",
+        lora: { ...lora, name: "owo_mira.safetensors", trigger: "owo_mira" },
+      },
+    },
+    {
+      method: "PUT",
+      path: "/api/project/atlas/manga/style",
+      body: { ...style, reading: "ltr" },
+    },
+  ]);
 });

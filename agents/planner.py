@@ -23,6 +23,100 @@ def _normalize_list(value) -> list:
     return []
 
 
+_STOP_WORDS = {
+    "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of",
+    "with", "by", "from", "up", "about", "into", "over", "after", "is", "are",
+    "was", "were", "be", "been", "being", "have", "has", "had", "do", "does",
+    "did", "will", "would", "shall", "should", "may", "might", "must", "can",
+    "could", "this", "that", "these", "those", "they", "them", "their", "he",
+    "him", "his", "she", "her", "hers", "it", "its", "scene", "chapter",
+}
+
+
+def _content_words(text: str) -> set:
+    words = re.findall(r"[a-z]{3,}", text.lower())
+    return {w for w in words if w not in _STOP_WORDS}
+
+
+def _deduplicate_consecutive_scenes(scenes: list):
+    """
+    Ensure consecutive scenes do not duplicate the same core crisis or resolution.
+    If Scene i repeats Scene i-1's key events or summary, adjust Scene i forward.
+    """
+    for i in range(1, len(scenes)):
+        prev = scenes[i - 1]
+        curr = scenes[i]
+
+        if curr.get("original_user_brief"):
+            continue
+
+        prev_text = f"{prev.get('summary', '')} {' '.join(prev.get('key_events', []))}"
+        curr_text = f"{curr.get('summary', '')} {' '.join(curr.get('key_events', []))}"
+
+        prev_words = _content_words(prev_text)
+        curr_words = _content_words(curr_text)
+
+        if not prev_words or not curr_words:
+            continue
+
+        overlap = prev_words & curr_words
+        jaccard = len(overlap) / len(prev_words | curr_words)
+
+        if jaccard >= 0.40 or len(overlap) >= 5:
+            logger.info(
+                "Consecutive scene duplication detected between Scene %d and Scene %d (overlap: %s). Adjusting Scene %d forward.",
+                i, i + 1, overlap, i + 1,
+            )
+            new_events = []
+            for ev in curr.get("key_events", []):
+                ev_words = _content_words(ev)
+                if len(ev_words & prev_words) >= 3:
+                    new_events.append(f"Following the resolution of prior events: {ev}")
+                else:
+                    new_events.append(ev)
+            curr["key_events"] = new_events
+            curr["summary"] = (
+                f"{curr.get('summary', '')} "
+                "(Advancing forward: Build upon the aftermath of the previous scene's resolution "
+                "with new complications rather than re-solving the same technical or narrative puzzle.)"
+            ).strip()
+
+
+def _prune_premature_characters(scenes: list, character_names: list):
+    """
+    Ensure characters do not appear in scenes before they are scheduled to be introduced.
+    If Scene j (j > 0) has a key event or summary describing the first meeting/encounter with Character X
+    (e.g. 'meets Malakor', 'encounters Vance', 'introduces Nyx'), then Character X must NOT be in
+    characters_present in any earlier scene i < j.
+    """
+    _MEET_VERBS = ("meet", "meets", "meeting", "encounter", "encounters", "discover", "discovers", "introduces", "introduce")
+    for j in range(1, len(scenes)):
+        scene_j = scenes[j]
+        text_j = f"{scene_j.get('summary', '')} {' '.join(scene_j.get('key_events', []))}".lower()
+        for char in character_names:
+            char_lower = str(char).lower()
+            is_intro = False
+            for v in _MEET_VERBS:
+                if f"{v} {char_lower}" in text_j or f"{v} with {char_lower}" in text_j:
+                    is_intro = True
+                    break
+                first_name = char_lower.split()[-1]
+                if len(first_name) >= 4 and (f"{v} {first_name}" in text_j or f"{v} with {first_name}" in text_j):
+                    is_intro = True
+                    break
+
+            if is_intro:
+                for i in range(j):
+                    prev_chars = scenes[i].get("characters_present", [])
+                    pruned = [c for c in prev_chars if _canonical_name_key(c) != _canonical_name_key(char)]
+                    if len(pruned) < len(prev_chars) and len(pruned) > 0:
+                        logger.info(
+                            "Pruned premature character '%s' from Scene %d (first scheduled to meet in Scene %d).",
+                            char, i + 1, j + 1
+                        )
+                        scenes[i]["characters_present"] = pruned
+
+
 def _coerce_scene_plan(
     parsed,
     chapter_plan: dict,
@@ -190,6 +284,7 @@ Do NOT invent new story events, new character meetings, or new plot beats beyond
 Each scene covers one key event — nothing else.
 The listed characters are the main cast/known characters. Use their exact names when they appear.
 Do NOT force every listed character into every scene. Include only characters who are actually needed.
+Do NOT include a character in a scene's characters_present if they are only first met or introduced in a LATER scene.
 The protagonist or active main character should remain involved in the chapter.
 You may introduce a new named supporting character when the story needs one.
 
@@ -445,6 +540,10 @@ class ScenePlanner(AgentContract):
                 config.WORDS_PER_SCENE_MIN,
                 min(word_target, config.WORDS_PER_SCENE_MAX),
             )
+
+        # Ensure consecutive scenes advance the story without repeating crises/resolutions
+        _deduplicate_consecutive_scenes(plan["scenes"])
+        _prune_premature_characters(plan["scenes"], character_names or [])
 
         logger.info(
             f"Chapter '{plan.get('chapter_title', 'Untitled')}' decomposed into "

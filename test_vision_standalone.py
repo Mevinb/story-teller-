@@ -73,6 +73,18 @@ class TestVisionStandaloneFast(unittest.TestCase):
         analyzer = VisionAnalyzer()
         self.assertTrue(hasattr(analyzer.local_provider, "pull_model"))
 
+    def test_local_provider_without_observations_raises_so_cloud_fallback_runs(self):
+        """An unreachable Ollama must be an error, not a 'no person detected' result."""
+        analyzer = VisionAnalyzer()
+        local = analyzer.local_provider
+        local._ask_vision = lambda image, question: ""
+        with self.assertRaisesRegex(RuntimeError, "no observations"):
+            local.analyze(b"\x89PNG\r\n\x1a\n", "image/png")
+        fallback = PersonAnalysisResult(person_detected=True, summary="cloud", backend_used="gemini")
+        analyzer.cloud_provider.check_availability = lambda: {"available": True}
+        analyzer.cloud_provider.analyze = lambda *args, **kwargs: fallback
+        self.assertEqual(analyzer.analyze(b"x", mode="local").backend_used, "gemini (cloud fallback)")
+
     def test_plain_text_fallback_parser(self):
         """Verify freeform Moondream output is parsed into structured fields via observations."""
         analyzer = VisionAnalyzer()

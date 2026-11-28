@@ -1,9 +1,14 @@
 # Gunicorn configuration for Story Teller Creative Suite
 import os
 import signal
-import sys
 
-bind = "127.0.0.1:5000"
+try:
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+except ImportError:
+    pass
+
+bind = f"{os.getenv('FLASK_HOST', '127.0.0.1')}:{os.getenv('FLASK_PORT', '5000')}"
 workers = 1
 threads = 8
 worker_class = "gthread"

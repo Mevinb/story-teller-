@@ -318,8 +318,8 @@ Rules:
                     factions.add("the " + name)
 
         return {
-            "locations": [{"name": n, "description": f"Location mentioned in the story."} for n in sorted(locations)],
-            "factions": [{"name": n, "description": f"Organisation or group in the story."} for n in sorted(factions)],
+            "locations": [{"name": n, "description": "Location mentioned in the story."} for n in sorted(locations)],
+            "factions": [{"name": n, "description": "Organisation or group in the story."} for n in sorted(factions)],
             "objects": [],
             "rules": [],
             "events": [],

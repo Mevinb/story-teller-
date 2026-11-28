@@ -37,6 +37,26 @@ _REFUSAL_RE = re.compile(
     r"I cannot write explicit depictions of sexual assault)\b",
     re.IGNORECASE,
 )
+_LEAKED_STATE_RE = re.compile(
+    r"\b(?:and\s+)?with\s+a\s+trust\s+value\s+of\s+\d+(?:\.\d+)?(?:\s+with\s+[^,;.\n]+)?(?:\s*,\s*)?",
+    re.IGNORECASE,
+)
+_LEAKED_CRITIC_RE = re.compile(
+    r"\b(?:her|his|their)\s+trust\s+with\s+[^.]*?\s+now\s+accurately\s+reflecting\s+[^.]*?\.",
+    re.IGNORECASE,
+)
+_META_CHAPTER_OPEN_RE = re.compile(
+    r"^(?:Chapter\s+\d+\s+(?:began|begins|started|starts|opens|opened)\s+(?:in|with|at)\s+)",
+    flags=re.IGNORECASE | re.MULTILINE,
+)
+_META_INLINE_RE = re.compile(
+    r"\b(?:The\s+chapter\s+number[^\n.!?]*?clear\s+indication[^\n.!?]*?[.!?]|"
+    r"[^\n.!?]*?ongoing\s+narrative(?:'s)?\s+progression[^\n.!?]*?[.!?]|"
+    r"as\s+(?:the|this)\s+chapter\s+(?:begins|ends|progresses)[^\n.!?]*?[.!?]|"
+    r"in\s+(?:the|this)\s+upcoming\s+chapter[^\n.!?]*?[.!?]|"
+    r"as\s+(?:the|this)\s+scene\s+(?:ends|concludes)[^\n.!?]*?[.!?])",
+    re.IGNORECASE,
+)
 EXPLICIT_ACTION_TERMS = {
     "sex", "sexual", "fuck", "fucking", "intercourse", "threesome", "orgy", "oral",
     "blowjob", "deepthroat", "handjob", "fingering", "penetration", "double penetration",
@@ -449,16 +469,23 @@ def _build_scene_prompt(scene_plan, chapter_num, context, previous_ending, genre
     if original_user_brief and original_user_brief != summary:
         parts.append(f"Original user brief (treat as the strict scene script): {original_user_brief}")
 
-    # Inject character profiles with lifecycle/age info when available;
+    # Inject character profiles with lifecycle/age/pronoun info when available;
     # fall back to simple comma-separated names otherwise.
     character_profiles = str(scene_plan.get("character_profiles", "")).strip()
     if character_profiles:
-        # Strip parentheticals to avoid unnatural prose/dialogue tags
-        character_profiles = re.sub(r"\s*\([^)]*\)", "", character_profiles)
         parts.append(character_profiles)
+        parts.append(
+            "CRITICAL CHARACTER CONSTRAINT: Only include these characters. "
+            "Do NOT invent new named or unannounced characters (no NPCs, assistants, or bystanders). "
+            "The protagonist and named characters must perform their own pivotal actions."
+        )
     elif characters:
         characters = re.sub(r"\s*\([^)]*\)", "", characters)
-        parts.append(f"Characters: {characters}")
+        parts.append(
+            f"Characters present in this scene ONLY: {characters}. "
+            "CRITICAL: Only include these characters. Do NOT invent new named or unannounced characters "
+            "(no NPCs, assistants, or bystanders). The protagonist must perform their own pivotal actions."
+        )
     if location:
         parts.append(f"Setting: {location}")
         if not compact and not (location_changed and is_mid_chapter):
@@ -522,6 +549,8 @@ def _build_scene_prompt(scene_plan, chapter_num, context, previous_ending, genre
         f"or unnecessary filler content. Generate only what is naturally needed for this scene."
     )
     parts.append("Do not reuse distinctive phrases, paragraphs, or closing beats from prior scenes.")
+    parts.append("AVOID REPETITIVE CRISES: If the previous scene or context resolved a technical obstacle, lock, or dilemma (e.g. power grid, door, console, transmission), do not re-solve or duplicate that same dilemma. Advance to the next challenge.")
+    parts.append("VARIED OPENINGS: Do NOT start this scene with a character hesitating/pausing with hand or fingers hovering over a surface (stone, door, console), and avoid repetitive atmospheric clichés like 'The air was thick/heavy with...'. Open directly with dynamic motion, purposeful dialogue, or sensory specifics unique to this scene.")
     parts.append("OUTPUT ONLY STORY TEXT — no titles, headers, or notes.")
 
     return "\n".join(parts)
@@ -959,7 +988,6 @@ class SceneWriter(AgentContract):
                 system = WRITER_SYSTEM_COMPACT if self._compact_mode else WRITER_SYSTEM
         text = self._sanitize_scene_text(text)
         word_count = len(text.split())
-        word_target = scene_plan.get("word_target", 600)
         
         # Explicit scenes have a higher quality floor
         intensity = _scene_intensity(scene_plan)
@@ -1080,6 +1108,11 @@ class SceneWriter(AgentContract):
         cleaned = _REASONING_BLOCK_RE.sub("", text or "")
         cleaned = _REASONING_TAG_RE.sub("", cleaned)
         cleaned = _META_OUTPUT_RE.sub("", cleaned)
+        cleaned = _LEAKED_STATE_RE.sub("", cleaned)
+        cleaned = _LEAKED_CRITIC_RE.sub("", cleaned)
+        cleaned = _META_CHAPTER_OPEN_RE.sub("The scene opens in ", cleaned)
+        cleaned = _META_INLINE_RE.sub("", cleaned)
+        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
         
         # Deduplicate paragraphs

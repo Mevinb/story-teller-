@@ -13,6 +13,7 @@ Upgraded with narrative evolution support:
 - Scene transition states
 - Narrative phase tracking
 """
+import glob
 import json
 import os
 import shutil
@@ -67,18 +68,32 @@ NICKNAME_MAP = {
 FUZZY_MATCH_THRESHOLD = 85  # rapidfuzz ratio threshold
 
 
+_HONORIFIC_PREFIXES = (
+    "lady", "lord", "inquisitor", "commander", "captain", "dr", "doctor",
+    "prof", "professor", "sir", "baron", "baroness", "count", "countess",
+    "duke", "duchess", "prince", "princess", "king", "queen", "father",
+    "mother", "brother", "sister", "officer", "lieutenant", "general",
+    "colonel", "sergeant", "admiral", "agent", "master", "mistress",
+)
+
+
 def _canonical_character_key(name: str) -> str:
     """Normalize character names so aliases map to the same identity.
 
     Process:
     1. Strip parentheticals and lowercase
-    2. Remove non-alphanumeric characters
-    3. Apply nickname map (e.g. 'liz' -> 'elizabeth')
+    2. Strip leading honorifics / titles (e.g. 'Lady Seraphina' -> 'Seraphina')
+    3. Remove non-alphanumeric characters
+    4. Apply nickname map (e.g. 'liz' -> 'elizabeth')
     """
     if not isinstance(name, str):
         return ""
     # "Raj (Bus Driver)" -> "raj"
     without_parenthetical = re.sub(r"\([^)]*\)", "", name).strip().lower()
+    for prefix in _HONORIFIC_PREFIXES:
+        if without_parenthetical.startswith(prefix + " "):
+            without_parenthetical = without_parenthetical[len(prefix) + 1:].strip()
+            break
     stripped = re.sub(r"[^a-z0-9]+", "", without_parenthetical)
     # Apply nickname map
     return NICKNAME_MAP.get(stripped, stripped)
@@ -249,6 +264,8 @@ def _create_default_character(info: Optional[dict] = None) -> dict:
     role = info.get("role", "supporting")
     return {
         "description": info.get("description", ""),
+        "gender": info.get("gender", ""),
+        "pronouns": info.get("pronouns", ""),
         "personality": info.get("personality", []),
         "speech_patterns": info.get("speech_patterns", []),
         "traits": info.get("traits", []),
@@ -361,14 +378,10 @@ class StateManager:
                 per-character runtime fields (emotional_history,
                 arc_progression, arc_progression_data, mention_count,
                 dialogue_density, importance_score, first_seen, last_seen,
-                story_events_involved, state).
+                story_events_involved, state); plus on-disk generated
+                artifacts (chapter files, logs, vector index, state history,
+                combined manuscripts, analyses, world bible).
         """
-        _CHAR_RUNTIME_FIELDS = (
-            "arc_progression", "arc_progression_data", "emotional_history",
-            "mention_count", "dialogue_density", "importance_score",
-            "first_seen", "last_seen", "story_events_involved",
-            "emotion", "location", "goal",
-        )
         _CHAR_RUNTIME_DEFAULTS = {
             "arc_progression": [],
             "arc_progression_data": {},
@@ -443,6 +456,21 @@ class StateManager:
             shutil.rmtree(vector_index_dir)
             os.makedirs(vector_index_dir)
             logger.info("Cleared vector store")
+
+        # Generated artifacts that survive the chapter files they were built
+        # from (polished combines, analyses, world bible). Backups and exports
+        # are kept.
+        for pattern in (
+            "combined_original*.md",
+            "combined_polished*.md",
+            "story_analysis*.md",
+            "world_bible.md",
+            "world_bible.json",
+        ):
+            for path in glob.glob(os.path.join(self.project_dir, pattern)):
+                if os.path.isfile(path) and not os.path.islink(path):
+                    os.remove(path)
+            logger.info("Cleared generated artifacts: %s", pattern)
 
         if os.path.exists(self.history_path):
             os.remove(self.history_path)

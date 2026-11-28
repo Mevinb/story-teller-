@@ -134,11 +134,8 @@ class LocalVisionProvider:
         combined_observations, observations = self.extract_observations(image_bytes, prompt_extra)
 
         if not combined_observations.strip():
-            return PersonAnalysisResult(
-                person_detected=False,
-                summary="Vision model returned no observations.",
-                backend_used=f"local-ollama ({self.model})"
-            )
+            # Every question failed (Ollama down or model missing): an error, not "no person".
+            raise RuntimeError(f"Vision model returned no observations (is Ollama running at {self.ollama_url}?).")
 
         # ── Stage 2: Expand with dolphin-llama3:8b (or other text LLM) ──
         text_model = self._find_text_model()

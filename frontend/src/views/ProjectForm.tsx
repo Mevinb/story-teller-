@@ -28,7 +28,7 @@ function getMasterPrompt(chapters: number): string {
   const ch = Math.max(3, chapters || 8);
   const beats = ch * 3;
   const act1 = Math.max(1, Math.round(beats * 0.25));
-  const act2a = Math.max(act1 + 1, Math.round(beats * 0.50));
+  const act2a = Math.max(act1 + 1, Math.round(beats * 0.5));
   const act2b = Math.max(act2a + 1, Math.round(beats * 0.75));
   const act3Start = act2b + 1;
 
@@ -74,22 +74,41 @@ function parseExternalAiOutput(rawText: string) {
   let text = rawText.trim();
 
   // Strip <think> reasoning tags if any
-  text = text.replace(/<(?:think|thought|reasoning|analysis)>[\s\S]*?<\/(?:think|thought|reasoning|analysis)>/gi, "").trim();
+  text = text
+    .replace(
+      /<(?:think|thought|reasoning|analysis)>[\s\S]*?<\/(?:think|thought|reasoning|analysis)>/gi,
+      "",
+    )
+    .trim();
 
   // 1. Try parsing JSON block or raw JSON
   const jsonMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const jsonCandidate = jsonMatch ? jsonMatch[1].trim() : (text.startsWith("{") ? text : null);
+  const jsonCandidate = jsonMatch
+    ? jsonMatch[1].trim()
+    : text.startsWith("{")
+      ? text
+      : null;
 
   if (jsonCandidate) {
     try {
       const data = JSON.parse(jsonCandidate);
-      if (data && (data.title || data.steps || data.characters || data.setting)) {
+      if (
+        data &&
+        (data.title || data.steps || data.characters || data.setting)
+      ) {
         return {
           title: typeof data.title === "string" ? data.title : "",
           genre: typeof data.genre === "string" ? data.genre : "",
           setting: typeof data.setting === "string" ? data.setting : "",
-          themes: Array.isArray(data.themes) ? data.themes.map(String) : (data.themes ? [String(data.themes)] : []),
-          characters: (typeof data.characters === "object" && data.characters) ? (data.characters as Record<string, Character>) : {},
+          themes: Array.isArray(data.themes)
+            ? data.themes.map(String)
+            : data.themes
+              ? [String(data.themes)]
+              : [],
+          characters:
+            typeof data.characters === "object" && data.characters
+              ? (data.characters as Record<string, Character>)
+              : {},
           steps: Array.isArray(data.steps) ? data.steps.map(String) : [],
           summary: typeof data.summary === "string" ? data.summary : "",
         };
@@ -100,16 +119,28 @@ function parseExternalAiOutput(rawText: string) {
   }
 
   // 2. Regex parsing for markdown / labeled text
-  const titleMatch = text.match(/(?:^|\n)\s*(?:#+\s*)?(?:title|story title)\s*[:=]\s*([^\n\r]+)/i);
-  const genreMatch = text.match(/(?:^|\n)\s*(?:#+\s*)?(?:genre)\s*[:=]\s*([^\n\r]+)/i);
-  const settingMatch = text.match(/(?:^|\n)\s*(?:#+\s*)?(?:setting|world|world setting)\s*[:=]\s*([^\n\r]+)/i);
-  const themesMatch = text.match(/(?:^|\n)\s*(?:#+\s*)?(?:themes?)\s*[:=]\s*([^\n\r]+)/i);
+  const titleMatch = text.match(
+    /(?:^|\n)\s*(?:#+\s*)?(?:title|story title)\s*[:=]\s*([^\n\r]+)/i,
+  );
+  const genreMatch = text.match(
+    /(?:^|\n)\s*(?:#+\s*)?(?:genre)\s*[:=]\s*([^\n\r]+)/i,
+  );
+  const settingMatch = text.match(
+    /(?:^|\n)\s*(?:#+\s*)?(?:setting|world|world setting)\s*[:=]\s*([^\n\r]+)/i,
+  );
+  const themesMatch = text.match(
+    /(?:^|\n)\s*(?:#+\s*)?(?:themes?)\s*[:=]\s*([^\n\r]+)/i,
+  );
 
   const steps: string[] = [];
-  const stepLines = text.match(/^\s*(?:\d+[\.\)]|Beat\s*\d+[:\.]?)\s*([^\n\r]+)/gmi);
+  const stepLines = text.match(
+    /^\s*(?:\d+[\.\)]|Beat\s*\d+[:\.]?)\s*([^\n\r]+)/gim,
+  );
   if (stepLines) {
     for (const line of stepLines) {
-      const cleaned = line.replace(/^\s*(?:\d+[\.\)]|Beat\s*\d+[:\.]?)\s*/i, "").trim();
+      const cleaned = line
+        .replace(/^\s*(?:\d+[\.\)]|Beat\s*\d+[:\.]?)\s*/i, "")
+        .trim();
       if (cleaned.length > 10) {
         steps.push(cleaned);
       }
@@ -117,11 +148,15 @@ function parseExternalAiOutput(rawText: string) {
   }
 
   const characters: Record<string, Character> = {};
-  const charSectionMatch = text.match(/(?:characters?|cast)\s*[:\n]([\s\S]*?)(?:(?:\n\s*#+\s*|\n\s*steps|\n\s*beats|\n\s*setting|\n\s*themes)|$)/i);
+  const charSectionMatch = text.match(
+    /(?:characters?|cast)\s*[:\n]([\s\S]*?)(?:(?:\n\s*#+\s*|\n\s*steps|\n\s*beats|\n\s*setting|\n\s*themes)|$)/i,
+  );
   if (charSectionMatch) {
     const charLines = charSectionMatch[1].split("\n");
     for (const cl of charLines) {
-      const cm = cl.match(/^[\*\-\•]?\s*[\*\_]*([A-Z][A-Za-z0-9\s\'-]{1,30})[\*\_]*\s*(?:\(([^)]+)\))?\s*[:\-]\s*(.+)/);
+      const cm = cl.match(
+        /^[\*\-\•]?\s*[\*\_]*([A-Z][A-Za-z0-9\s\'-]{1,30})[\*\_]*\s*(?:\(([^)]+)\))?\s*[:\-]\s*(.+)/,
+      );
       if (cm) {
         const cname = cm[1].trim();
         const role = cm[2] ? cm[2].trim() : "Character";
@@ -131,12 +166,24 @@ function parseExternalAiOutput(rawText: string) {
     }
   }
 
-  if (titleMatch || steps.length > 0 || Object.keys(characters).length > 0 || settingMatch) {
+  if (
+    titleMatch ||
+    steps.length > 0 ||
+    Object.keys(characters).length > 0 ||
+    settingMatch
+  ) {
     return {
       title: titleMatch ? titleMatch[1].trim().replace(/^["']|["']$/g, "") : "",
       genre: genreMatch ? genreMatch[1].trim().replace(/^["']|["']$/g, "") : "",
-      setting: settingMatch ? settingMatch[1].trim().replace(/^["']|["']$/g, "") : "",
-      themes: themesMatch ? themesMatch[1].split(",").map((t) => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean) : [],
+      setting: settingMatch
+        ? settingMatch[1].trim().replace(/^["']|["']$/g, "")
+        : "",
+      themes: themesMatch
+        ? themesMatch[1]
+            .split(",")
+            .map((t) => t.trim().replace(/^["']|["']$/g, ""))
+            .filter(Boolean)
+        : [],
       characters,
       steps,
       summary: "",
@@ -171,7 +218,9 @@ export function ProjectForm({
   const [editingName, setEditingName] = useState<string>();
   const [dirty, setDirty] = useState(false);
   const [draftText, setDraftText] = useState("");
-  const [archMode, setArchMode] = useState<"continue" | "rearchitect" | "auto">("continue");
+  const [archMode, setArchMode] = useState<"continue" | "rearchitect" | "auto">(
+    "continue",
+  );
   const [targetScope, setTargetScope] = useState<string>("auto");
   const [customBeats, setCustomBeats] = useState<number>(48);
   const [archBusy, setArchBusy] = useState(false);
@@ -196,7 +245,9 @@ export function ProjectForm({
         ui.notify("Prompt copied to clipboard! Paste into your AI chat.");
       })
       .catch(() => {
-        ui.notify("Could not auto-copy. Please select and copy the prompt text manually.");
+        ui.notify(
+          "Could not auto-copy. Please select and copy the prompt text manually.",
+        );
       });
   };
 
@@ -205,7 +256,12 @@ export function ProjectForm({
 
     // Check if user pasted structured output from external AI
     const parsed = parseExternalAiOutput(draftText);
-    if (parsed && (parsed.steps.length > 0 || Object.keys(parsed.characters).length > 0 || parsed.title)) {
+    if (
+      parsed &&
+      (parsed.steps.length > 0 ||
+        Object.keys(parsed.characters).length > 0 ||
+        parsed.title)
+    ) {
       const formattedPremise = (parsed.steps || [])
         .map((s: string, i: number) => `${i + 1}. ${s}`)
         .join("\n\n");
@@ -216,7 +272,8 @@ export function ProjectForm({
         genre: parsed.genre || prev.genre,
         premise: formattedPremise || prev.premise,
         setting: parsed.setting || prev.setting,
-        themes: parsed.themes.length > 0 ? parsed.themes.join(", ") : prev.themes,
+        themes:
+          parsed.themes.length > 0 ? parsed.themes.join(", ") : prev.themes,
       }));
 
       if (parsed.characters && Object.keys(parsed.characters).length > 0) {
@@ -227,7 +284,9 @@ export function ProjectForm({
       }
 
       setDirty(true);
-      ui.notify("Story details and beats successfully imported from AI response!");
+      ui.notify(
+        "Story details and beats successfully imported from AI response!",
+      );
       return;
     }
 
@@ -268,19 +327,30 @@ export function ProjectForm({
           .join("\n\n");
 
         if (!result.steps || result.steps.length === 0) {
-          ui.notify("Generation failed to produce narrative beats. Please try again.");
+          ui.notify(
+            "Generation failed to produce narrative beats. Please try again.",
+          );
           return;
         }
 
         setForm((prev) => ({
           ...prev,
-          title: (result.title && (!prev.title || prev.title === "USER:" || prev.title.startsWith("Untitled")))
-            ? result.title
-            : (prev.title.trim() ? prev.title : (result.title || "")),
+          title:
+            result.title &&
+            (!prev.title ||
+              prev.title === "USER:" ||
+              prev.title.startsWith("Untitled"))
+              ? result.title
+              : prev.title.trim()
+                ? prev.title
+                : result.title || "",
           genre: result.genre ? result.genre : prev.genre,
           premise: formattedPremise || result.summary || prev.premise,
           setting: result.setting ? result.setting : prev.setting,
-          themes: result.themes && result.themes.length > 0 ? result.themes.join(", ") : prev.themes,
+          themes:
+            result.themes && result.themes.length > 0
+              ? result.themes.join(", ")
+              : prev.themes,
         }));
 
         if (result.characters && Object.keys(result.characters).length > 0) {
@@ -411,11 +481,19 @@ export function ProjectForm({
                   }}
                 >
                   <div>
-                    <h2 style={{ fontSize: "1.05rem", color: "#a5b4fc", margin: 0 }}>
+                    <h2
+                      style={{
+                        fontSize: "1.05rem",
+                        color: "#a5b4fc",
+                        margin: 0,
+                      }}
+                    >
                       📋 Prompt for External AI (ChatGPT / Claude / Gemini)
                     </h2>
                     <span className="muted" style={{ fontSize: "0.8rem" }}>
-                      Copy this instruction prompt into another AI to format your story idea with Story Teller's exact pacing and structure.
+                      Copy this instruction prompt into another AI to format
+                      your story idea with Story Teller's exact pacing and
+                      structure.
                     </span>
                   </div>
                   <span
@@ -428,7 +506,8 @@ export function ProjectForm({
                       fontWeight: 600,
                     }}
                   >
-                    ⚡ Engine Pacing: 3 Beats/Chapter ({promptChapters * 3} Beats Total)
+                    ⚡ Engine Pacing: 3 Beats/Chapter ({promptChapters * 3}{" "}
+                    Beats Total)
                   </span>
                 </div>
 
@@ -441,7 +520,13 @@ export function ProjectForm({
                     flexWrap: "wrap",
                   }}
                 >
-                  <label style={{ fontSize: "0.82rem", color: "var(--text-dim, #a2a2c0)", minWidth: "120px" }}>
+                  <label
+                    style={{
+                      fontSize: "0.82rem",
+                      color: "var(--text-dim, #a2a2c0)",
+                      minWidth: "120px",
+                    }}
+                  >
                     Target Story Length:
                   </label>
                   <select
@@ -455,13 +540,27 @@ export function ProjectForm({
                     value={promptChapters}
                     onChange={(e) => setPromptChapters(Number(e.target.value))}
                   >
-                    <option value={5}>5 Chapters (~15 Beats / Short Story)</option>
-                    <option value={8}>8 Chapters (~24 Beats / Standard Story)</option>
-                    <option value={12}>12 Chapters (~36 Beats / Novella)</option>
-                    <option value={16}>16 Chapters (~48 Beats / Full Novel)</option>
-                    <option value={20}>20 Chapters (~60 Beats / Extended Novel)</option>
-                    <option value={25}>25 Chapters (~75 Beats / Epic Saga)</option>
-                    <option value={30}>30 Chapters (~90 Beats / Dense Manuscript)</option>
+                    <option value={5}>
+                      5 Chapters (~15 Beats / Short Story)
+                    </option>
+                    <option value={8}>
+                      8 Chapters (~24 Beats / Standard Story)
+                    </option>
+                    <option value={12}>
+                      12 Chapters (~36 Beats / Novella)
+                    </option>
+                    <option value={16}>
+                      16 Chapters (~48 Beats / Full Novel)
+                    </option>
+                    <option value={20}>
+                      20 Chapters (~60 Beats / Extended Novel)
+                    </option>
+                    <option value={25}>
+                      25 Chapters (~75 Beats / Epic Saga)
+                    </option>
+                    <option value={30}>
+                      30 Chapters (~90 Beats / Dense Manuscript)
+                    </option>
                   </select>
                   <button
                     type="button"
@@ -510,7 +609,10 @@ export function ProjectForm({
                   marginBottom: "20px",
                 }}
               >
-                <div className="section-heading" style={{ marginBottom: "8px" }}>
+                <div
+                  className="section-heading"
+                  style={{ marginBottom: "8px" }}
+                >
                   <h2 style={{ fontSize: "1.05rem", color: "#c4b5fd" }}>
                     ✨ Story Architect — Generate from Draft or Notes
                   </h2>
@@ -519,127 +621,187 @@ export function ProjectForm({
                   </span>
                 </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1.2fr 0.8fr", gap: "12px", marginBottom: "12px" }}>
-                <div>
-                  <label className="field-label" style={{ fontSize: "0.8rem", color: "var(--text-dim, #888)", display: "block", marginBottom: "4px" }}>
-                    Generation Strategy
-                  </label>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "6px" }}>
-                    <button
-                      type="button"
-                      className={archMode === "continue" ? "primary" : ""}
-                      style={{ fontSize: "0.76rem", padding: "6px 4px" }}
-                      onClick={() => setArchMode("continue")}
-                      title="Grasp written scenes from half-made story and finish the rest of the story"
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1.2fr 0.8fr",
+                    gap: "12px",
+                    marginBottom: "12px",
+                  }}
+                >
+                  <div>
+                    <label
+                      className="field-label"
+                      style={{
+                        fontSize: "0.8rem",
+                        color: "var(--text-dim, #888)",
+                        display: "block",
+                        marginBottom: "4px",
+                      }}
                     >
-                      ⏩ Continue Draft
-                    </button>
-                    <button
-                      type="button"
-                      className={archMode === "rearchitect" ? "primary" : ""}
-                      style={{ fontSize: "0.76rem", padding: "6px 4px" }}
-                      onClick={() => setArchMode("rearchitect")}
-                      title="Extract premise & characters, rebuild full story from Chapter 1 to finale"
+                      Generation Strategy
+                    </label>
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "1fr 1fr 1fr",
+                        gap: "6px",
+                      }}
                     >
-                      🔄 From Start
-                    </button>
-                    <button
-                      type="button"
-                      className={archMode === "auto" ? "primary" : ""}
-                      style={{ fontSize: "0.76rem", padding: "6px 4px" }}
-                      onClick={() => setArchMode("auto")}
-                      title="Auto-detect draft vs idea"
+                      <button
+                        type="button"
+                        className={archMode === "continue" ? "primary" : ""}
+                        style={{ fontSize: "0.76rem", padding: "6px 4px" }}
+                        onClick={() => setArchMode("continue")}
+                        title="Grasp written scenes from half-made story and finish the rest of the story"
+                      >
+                        ⏩ Continue Draft
+                      </button>
+                      <button
+                        type="button"
+                        className={archMode === "rearchitect" ? "primary" : ""}
+                        style={{ fontSize: "0.76rem", padding: "6px 4px" }}
+                        onClick={() => setArchMode("rearchitect")}
+                        title="Extract premise & characters, rebuild full story from Chapter 1 to finale"
+                      >
+                        🔄 From Start
+                      </button>
+                      <button
+                        type="button"
+                        className={archMode === "auto" ? "primary" : ""}
+                        style={{ fontSize: "0.76rem", padding: "6px 4px" }}
+                        onClick={() => setArchMode("auto")}
+                        title="Auto-detect draft vs idea"
+                      >
+                        ⚡ Auto
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      className="field-label"
+                      style={{
+                        fontSize: "0.8rem",
+                        color: "var(--text-dim, #888)",
+                        display: "block",
+                        marginBottom: "4px",
+                      }}
                     >
-                      ⚡ Auto
-                    </button>
+                      Story Scope
+                    </label>
+                    <select
+                      style={{
+                        width: "100%",
+                        padding: "7px 10px",
+                        fontSize: "0.85rem",
+                      }}
+                      value={targetScope}
+                      onChange={(e) => setTargetScope(e.target.value)}
+                    >
+                      <option value="auto">
+                        ⚡ Auto (Match Draft Density & Length)
+                      </option>
+                      <option value="5">Short Story (5 Ch / ~15 Beats)</option>
+                      <option value="8">
+                        Standard Story (8 Ch / ~24 Beats)
+                      </option>
+                      <option value="12">Novella (12 Ch / ~36 Beats)</option>
+                      <option value="16">Full Novel (16 Ch / ~48 Beats)</option>
+                      <option value="20">
+                        Extended Novel (20 Ch / ~60 Beats)
+                      </option>
+                      <option value="25">Epic Saga (25 Ch / ~75 Beats)</option>
+                      <option value="30">
+                        Dense Chronicle (30 Ch / ~90 Beats)
+                      </option>
+                      <option value="40">
+                        Massive Manuscript (40 Ch / ~120 Beats)
+                      </option>
+                      <option value="50">
+                        Mega Narrative (50 Ch / ~150 Beats)
+                      </option>
+                      <option value="custom">Custom Beat Count...</option>
+                    </select>
+                    {targetScope === "custom" && (
+                      <div style={{ marginTop: "6px" }}>
+                        <input
+                          type="number"
+                          min={6}
+                          max={150}
+                          value={customBeats}
+                          onChange={(e) =>
+                            setCustomBeats(
+                              Math.max(
+                                6,
+                                Math.min(150, Number(e.target.value) || 6),
+                              ),
+                            )
+                          }
+                          placeholder="Beat count (6-150)"
+                          style={{
+                            width: "100%",
+                            padding: "6px 10px",
+                            fontSize: "0.85rem",
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                <div>
-                  <label className="field-label" style={{ fontSize: "0.8rem", color: "var(--text-dim, #888)", display: "block", marginBottom: "4px" }}>
-                    Story Scope
-                  </label>
-                  <select
-                    style={{ width: "100%", padding: "7px 10px", fontSize: "0.85rem" }}
-                    value={targetScope}
-                    onChange={(e) => setTargetScope(e.target.value)}
-                  >
-                    <option value="auto">⚡ Auto (Match Draft Density & Length)</option>
-                    <option value="5">Short Story (5 Ch / ~15 Beats)</option>
-                    <option value="8">Standard Story (8 Ch / ~24 Beats)</option>
-                    <option value="12">Novella (12 Ch / ~36 Beats)</option>
-                    <option value="16">Full Novel (16 Ch / ~48 Beats)</option>
-                    <option value="20">Extended Novel (20 Ch / ~60 Beats)</option>
-                    <option value="25">Epic Saga (25 Ch / ~75 Beats)</option>
-                    <option value="30">Dense Chronicle (30 Ch / ~90 Beats)</option>
-                    <option value="40">Massive Manuscript (40 Ch / ~120 Beats)</option>
-                    <option value="50">Mega Narrative (50 Ch / ~150 Beats)</option>
-                    <option value="custom">Custom Beat Count...</option>
-                  </select>
-                  {targetScope === "custom" && (
-                    <div style={{ marginTop: "6px" }}>
-                      <input
-                        type="number"
-                        min={6}
-                        max={150}
-                        value={customBeats}
-                        onChange={(e) => setCustomBeats(Math.max(6, Math.min(150, Number(e.target.value) || 6)))}
-                        placeholder="Beat count (6-150)"
-                        style={{ width: "100%", padding: "6px 10px", fontSize: "0.85rem" }}
-                      />
-                    </div>
-                  )}
-                </div>
-              </div>
+                <Field label="Paste external AI response, story draft, or raw outline">
+                  <textarea
+                    rows={6}
+                    value={draftText}
+                    onChange={(e) => setDraftText(e.target.value)}
+                    placeholder="Paste your external AI response (JSON or Markdown), unfinished story draft, or plot dump here. Auto-Fill will parse characters, world setting, and premise beats into the blueprint below..."
+                  />
+                </Field>
 
-              <Field label="Paste external AI response, story draft, or raw outline">
-                <textarea
-                  rows={6}
-                  value={draftText}
-                  onChange={(e) => setDraftText(e.target.value)}
-                  placeholder="Paste your external AI response (JSON or Markdown), unfinished story draft, or plot dump here. Auto-Fill will parse characters, world setting, and premise beats into the blueprint below..."
-                />
-              </Field>
-
-              <button
-                type="button"
-                className="primary"
-                disabled={archBusy || !draftText.trim()}
-                onClick={handleAutoArchitect}
-                style={{ marginTop: "10px" }}
-              >
-                {archBusy ? "✨ Analyzing & Architecting Story..." : "⚡ Auto-Fill Story Details"}
-              </button>
-
-              {storyGrasp && (
-                <div
-                  style={{
-                    background: "rgba(139,92,246,0.15)",
-                    border: "1px solid rgba(139,92,246,0.35)",
-                    borderRadius: "6px",
-                    padding: "10px 12px",
-                    marginTop: "12px",
-                    fontSize: "0.82rem",
-                  }}
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={archBusy || !draftText.trim()}
+                  onClick={handleAutoArchitect}
+                  style={{ marginTop: "10px" }}
                 >
-                  <strong>
-                    {storyGrasp.mode_applied === "continue"
-                      ? "⏩ Story Draft Grasped & Completed"
-                      : "🔄 Full Story Re-architected from Beginning"}
-                  </strong>
-                  {storyGrasp.cutoff_point && (
-                    <p style={{ margin: "4px 0 0", color: "var(--text-dim)" }}>
-                      <em>Bridge:</em> {storyGrasp.cutoff_point}
-                    </p>
-                  )}
-                  {storyGrasp.central_conflict && (
-                    <p style={{ margin: "4px 0 0" }}>
-                      <strong>Conflict:</strong> {storyGrasp.central_conflict}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
+                  {archBusy
+                    ? "✨ Analyzing & Architecting Story..."
+                    : "⚡ Auto-Fill Story Details"}
+                </button>
+
+                {storyGrasp && (
+                  <div
+                    style={{
+                      background: "rgba(139,92,246,0.15)",
+                      border: "1px solid rgba(139,92,246,0.35)",
+                      borderRadius: "6px",
+                      padding: "10px 12px",
+                      marginTop: "12px",
+                      fontSize: "0.82rem",
+                    }}
+                  >
+                    <strong>
+                      {storyGrasp.mode_applied === "continue"
+                        ? "⏩ Story Draft Grasped & Completed"
+                        : "🔄 Full Story Re-architected from Beginning"}
+                    </strong>
+                    {storyGrasp.cutoff_point && (
+                      <p
+                        style={{ margin: "4px 0 0", color: "var(--text-dim)" }}
+                      >
+                        <em>Bridge:</em> {storyGrasp.cutoff_point}
+                      </p>
+                    )}
+                    {storyGrasp.central_conflict && (
+                      <p style={{ margin: "4px 0 0" }}>
+                        <strong>Conflict:</strong> {storyGrasp.central_conflict}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
             </>
           )}
 
@@ -777,6 +939,28 @@ export function ProjectForm({
             <button
               type="button"
               className="danger push-right"
+              disabled={action.busy}
+              onClick={() =>
+                action.run(async () => {
+                  if (
+                    await ui.confirm(
+                      `Reset “${form.title}” to a blank first chapter? Every chapter and all generated story data will be erased — the premise, characters and story details stay.`,
+                    )
+                  ) {
+                    await send(projectUrl(project, "/reset"));
+                    resource.reload();
+                    ui.notify("Story reset — ready for a fresh chapter one.");
+                  }
+                })
+              }
+            >
+              Reset story
+            </button>
+          )}
+          {project && (
+            <button
+              type="button"
+              className="danger"
               disabled={action.busy}
               onClick={() =>
                 action.run(async () => {

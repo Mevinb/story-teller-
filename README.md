@@ -36,7 +36,7 @@ story-teller/
 
 - Python 3.9+
 - `pip` / `venv`
-- Node.js 22.12+ and npm to build the React interface
+- Node.js 22.12+ and [pnpm](https://pnpm.io) to build the React interface
 - For local generation: a `.gguf` model file (e.g. Mistral, LLaMA 3)
 - Optional: `GROQ_API_KEY` for Groq cloud backend
 - Optional: `GEMINI_API_KEY` for Combine & Polish
@@ -63,7 +63,7 @@ APIs and existing Python story engine. Existing project files need no migration.
 The previous interface remains available at `/classic`; a Python-only checkout
 without compiled assets falls back to it automatically.
 
-For frontend development, run the Flask app, then `npm --prefix frontend run dev`
+For frontend development, run the Flask app, then `pnpm --dir frontend run dev`
 and open `http://localhost:5173/static/app/`. API requests are proxied to Flask.
 Set `STORY_API_URL` when using another backend port.
 
@@ -83,8 +83,12 @@ Key environment variables:
 |---|---|---|
 | `BACKEND_MODE` | `local` | Active backend: `local` \| `groq` \| `gemini` \| `openrouter` \| `hybrid` |
 | `LLAMA_MODEL_PATH` | — | Path to your `.gguf` model file |
-| `LLAMA_PROMPT_TEMPLATE` | `mistral` | Prompt format: `mistral` \| `llama3` \| `chatml` |
-| `LLAMA_N_GPU_LAYERS` | `20` | GPU offload layers for llama.cpp |
+| `LLAMA_PROMPT_TEMPLATE` | `chatml` | Prompt format: `mistral` \| `llama3` \| `chatml` |
+| `LLAMA_N_GPU_LAYERS` | `999` | GPU offload layers for llama.cpp |
+| `LLAMA_EXTRA_MODEL_DIRS` | — | Extra comma-separated directories scanned for `.gguf` files |
+| `LLAMA_SERVER_URL` | `http://127.0.0.1:8080` | llama-server endpoint, preferred over in-process inference when reachable |
+| `LLAMA_SERVER_BIN` | `llama-server` | Binary (absolute path or on `PATH`) used by `./start.sh` / `scripts/run_llama_server.sh` |
+| `AUTOSTART_LLAMA_SERVER` | `true` | Let `./start.sh` launch llama-server in local/hybrid mode |
 | `GROQ_API_KEY` | — | Enables Groq API backend |
 | `GROQ_MODEL` | `qwen/qwen3.8-27b` | Groq model ID |
 | `GROQ_TPM_LIMIT` | `6000` | Set to the selected model's actual organization TPM limit in Groq Console |
@@ -161,6 +165,18 @@ this tool does not create proxy IPs or bypass provider limits.
 ## Local Model Setup (llama.cpp)
 
 Place a `.gguf` file under `models/` and point `LLAMA_MODEL_PATH` to it.
+Quote paths containing spaces in `.env` (the Settings page does this for you).
+
+**Recommended: llama-server.** If a [llama.cpp](https://github.com/ggml-org/llama.cpp)
+`llama-server` binary is on `PATH` (or set `LLAMA_SERVER_BIN`), `./start.sh`
+starts it automatically, and all local calls go through it with a shared prompt
+cache and grammar-constrained JSON. Run it manually with
+`bash scripts/run_llama_server.sh` (`--daemon`, `--stop`, `--restart`). When it
+is unreachable, Story Teller falls back to in-process `llama-cpp-python`; a
+server failure *during* a generation is reported instead of loading a second
+copy of the model.
+
+In-process fallback:
 
 CPU install:
 
@@ -268,10 +284,48 @@ now produce up to three visual highlights using the configured text model. Open
 Copy one prompt, copy all, download a text file, or generate/regenerate prompts
 for existing stories. Attach the named character references in your external image
 tool. Story Teller generates prompt text only; character likeness depends on that
-tool's reference support. Sensitive scenes receive non-explicit adaptations.
+tool's reference support. Stories in an adult genre (erotica, adult, smut,
+explicit, nsfw), and any scene whose prose itself describes a sex scene, are
+depicted as written, matching the prose writer. Other stories keep non-explicit
+adaptations. A minor or an uncertain age is always depicted nonsexually.
 
 Prompt generation uses additional language-model tokens and completes before the
 completion notification. Failures keep the story saved and offer a retry. Results
 are cached by final prose under the project's `image_prompts/` directory; edited
 prose requires new prompts, and renamed saved versions reuse matching results.
 Very long stories use beginning, middle, and end excerpts for highlight selection.
+
+## Whole-story photographic page prompts
+
+Open a project and choose **Page prompts**, then **Generate whole story prompts**.
+This separate pass adapts every saved chapter, scene by scene, into sequential
+comic pages made of cinematic photographs with realistic people. Choose color or
+black-and-white photography, reading order, page shape and approximate panel count.
+Use **Manga → Cast sheet** to add the character reference images shared by this view.
+
+This pass always makes a non-explicit adaptation, including for adult-genre stories.
+It prefers to keep intimate scenes between known adults in their established setting,
+conveying the relationship through gestures, expressions, ordinary embraces and
+natural close framing. Adults in bed can rest or talk beneath an opaque blanket
+that covers their chests, torsos, hips and legs, with faces, hands or shoulders
+visible. Clothing underneath is not required or described. Explicit contact becomes safe gestures that
+preserve the emotional beat. Other options include context-appropriate exteriors,
+closed doorways, environment details, time transitions and ordinary conversations.
+Curtain shadows show only indistinct standing figures in ordinary poses. It preserves
+story order and emotional consequences without copying explicit staging, captions or sounds. Uncertain ages
+and minors use strictly nonsexual depictions; ages and physical identities are never
+invented. Coercion and abuse use neutral transitions or support-focused aftermath.
+
+Copy a page prompt with its listed references into your image generator, or download
+all available prompts as text, JSON, or a ZIP containing the reference images. The
+pass generates text only and uses the selected story model. It does not call an
+image service or guarantee that an external service will accept every result.
+
+**Stop after current scene** saves completed work. **Resume page prompts** reuses
+saved scene adaptations after a stop, failure or app restart. Progress and scene
+caches live in `projects/<name>/story_pages/`. Story or cast edits mark old results
+out of date; update the prompts before copying or exporting them. Source chapters,
+character facts and the original manga storyboards stay unchanged. Exports contain
+adapted scene data and prompts, without original source prose or unrestricted cast
+notes. A conservative output check retries unsuitable or malformed scene results;
+failed scenes remain unfinished for a later retry.

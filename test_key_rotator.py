@@ -57,6 +57,19 @@ class AccountKeyTests(unittest.TestCase):
         self.assertTrue(acc.is_available(now=5000.0))
         self.assertEqual(acc.status, KeyStatus.HEALTHY)
 
+    def test_fresh_pool_starts_on_first_account_and_alternates(self):
+        for strategy in ("least_loaded", "round_robin"):
+            rotator = KeyRotator("groq", ["k1", "k2", "k3"], strategy=strategy)
+            picked = []
+            for _ in range(3):
+                acc = rotator.get_active_account(proactive_rotate=True)
+                acc.record_request()
+                rotator.mark_success(acc.key, tokens=10)
+                picked.append(acc.key)
+            if strategy == "least_loaded":
+                self.assertEqual(picked[0], "k1")
+            self.assertEqual(sorted(picked), ["k1", "k2", "k3"], strategy)
+
     def test_auth_error_permanently_disables_key(self):
         acc = AccountKey(key="bad_key", index=0, provider="groq")
         acc.record_error(is_auth_error=True)
