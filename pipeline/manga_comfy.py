@@ -13,6 +13,7 @@ import math
 import os
 import re
 import tempfile
+import activity
 import threading
 import time
 
@@ -66,6 +67,8 @@ def _frame_text(size):
 
 def qwen_prompts(panel, page, cast, style, refs, size):
     slots = qwen_slots(panel, refs)
+    if style.get("photographic") is True:
+        return _photographic_qwen_prompts(panel, page, style, slots, size)
     lines = [f"A single manga panel, {_SHOT_TEXT[panel['shot']]}, {_ANGLE_TEXT[panel['angle']]}, {_colour(style)}. "
              f"Art style: {style['art_style']}. {_frame_text(size)}"]
     if slots:
@@ -83,6 +86,9 @@ def qwen_prompts(panel, page, cast, style, refs, size):
                    if c["name"] in slots and (c.get("outfit") or wardrobe.get(c["name"]))]
         if outfits:
             lines.append("; ".join(outfits) + ".")
+            if style.get("local_manga"):
+                lines.append("The specified scene wardrobe takes priority over all clothing in the reference images. "
+                             "Draw the named garments and their colours exactly, preserving the referenced faces and hair.")
     notes = [f"{c['name']}: {_identity_text(cast.get(c['name']) or {})}" for c in panel.get("characters") or []
              if c["name"] not in slots and _identity_text(cast.get(c["name"]) or {})]
     if notes:
@@ -93,6 +99,51 @@ def qwen_prompts(panel, page, cast, style, refs, size):
     adult, minor = _page_rating(page, cast, style)
     safety = [] if adult and not minor else _phrases(SAFETY_NEGATIVE)
     negative = ", ".join(dict.fromkeys(_phrases(style["negative"]) + safety + _phrases(NO_LETTERING, QWEN_NEGATIVE)))
+    return "\n".join(lines), negative
+
+
+def _photographic_qwen_prompts(panel, page, style, slots, size):
+    """Opt-in Local manga preset; existing illustrated manga stays unchanged."""
+    lines = [f"A single live-action photographic graphic-novel panel, {_SHOT_TEXT[panel['shot']]}, "
+             f"{_ANGLE_TEXT[panel['angle']]}. Realistic people, natural skin texture, believable anatomy, "
+             f"real fabrics and practical cinematic lighting. {_frame_text(size)}",
+             "Create a completely NEW photographic image. The supplied images are identity references, "
+             "not an existing panel to edit. Do not copy their backgrounds, poses or costumes.",
+             "Every person, including every face, must be a natural live-action human photographed by the same camera. "
+             "When an identity reference is illustrated, translate that character into a real human actor with the same "
+             "recognizable features, hair and complexion. Recreate faces with natural eyes, realistic facial anatomy "
+             "and skin texture; do not trace, paste or retain drawn outlines, painted skin or cel shading from a reference."]
+    if slots:
+        lines.append("Identity references: " + "; ".join(f"<image{index + 1}> = {name}" for index, name in enumerate(slots)) +
+                     ". Preserve each person's recognizable facial identity, hair, skin tone and body build from their own "
+                     "reference using real human anatomy and photographic texture. The reference's drawing style is not an identity feature.")
+    wardrobe = dict(page.get("wardrobe") or {})
+    characters = []
+    for actor in panel.get("characters", []):
+        current = dict(actor)
+        if current.get("visible_region") in ("face", "hands"):
+            wardrobe.pop(current["name"], None)
+            current["outfit"] = ""
+            if current["visible_region"] == "face":
+                current.update(pose="", action="")
+            else:
+                current["expression"] = ""
+        elif current.get("coverage"):
+            wardrobe.pop(current["name"], None)
+            current["outfit"] = ""
+            lines.append(f"{current['name']}: visible coverage is {current['coverage']}.")
+        outfit = current.get("outfit") or wardrobe.get(current["name"], "")
+        if outfit and current["name"] in slots:
+            lines.append(f"<image{slots.index(current['name']) + 1}> supplies {current['name']}'s identity only; "
+                         f"the scene outfit is {outfit}. Replace the reference clothing completely with these "
+                         "garments and colours. The scene outfit takes priority over every garment and neckline "
+                         "in the reference; preserve the person's face, hair and body build.")
+        characters.append(current)
+    lines.append(_panel_body(dict(panel, characters=characters), wardrobe))
+    lines.append("Show only the specified ordinary visible moment and framing. Keep faces and hands natural. "
+                 "No drawn, cartoon or anime rendering. Draw no text, captions, balloons or sound effects; lettering is added later.")
+    negative = ", ".join(_phrases(style.get("negative", ""), SAFETY_NEGATIVE, NO_LETTERING, QWEN_NEGATIVE,
+                                 "cartoon, anime, illustration, line art, cel shading, drawn face, painted face, pasted face"))
     return "\n".join(lines), negative
 
 
@@ -184,6 +235,11 @@ def _reference(graph, models, name, refs):
 
 def _panel_image(graph, models, panel, page, cast, style, size, label, refs):
     comfy = style["comfy"]
+    if style.get("photographic") is True or style.get("local_manga"):
+        aspect = min(2.3, max(1 / 2.3, size[0] / max(1, size[1])))
+        resolution = min(1024, max(256, comfy["qwen_resolution"]))
+        size = (max(256, round(math.sqrt(resolution ** 2 * aspect) / 64) * 64),
+                max(256, round(math.sqrt(resolution ** 2 / aspect) / 64) * 64))
     latent = graph.add("EmptyLatentImage", f"{label} size", width=size[0], height=size[1], batch_size=1)
     if comfy["engine"] == "qwen":
         prompt, negative = qwen_prompts(panel, page, cast, style, refs, size)
@@ -319,7 +375,13 @@ def queue_render(project, project_dir, text, chapter, page, panel, client):
     for comfy_name, path in reference_uploads(workflow, project, cast, manga._dir(project_dir)):
         with open(path, "rb") as f:
             client.upload_image(comfy_name, f.read())
-    return record_job(project_dir, text, page, panel, client.queue_prompt(workflow), style)
+    job = record_job(project_dir, text, page, panel, client.queue_prompt(workflow), style)
+    activity.external("render:" + job["prompt_id"], project=project, title=f"Render page {page['number']}" + (f", panel {panel}" if panel else ""),
+                      status="queued", message=f"Queued chapter {chapter}, page {page['number']} in ComfyUI",
+                      details={"chapter": chapter, "page": page["number"], "panel": panel,
+                               "chapter_path": os.path.join(project_dir, "chapters", f"chapter_{chapter:03d}.md"),
+                               "prompt_id": job["prompt_id"]})
+    return job
 
 
 # ─── Render jobs ─────────────────────────────────────────────────────────────
@@ -484,6 +546,8 @@ def build_lettered(project_dir, text, page, style):
                        for x, y, w, h in inner],
             "source": _build_source(page, style, sources)}
         manga._write_json(_lettered_path(project_dir, text), records)
+        from pipeline import manga_library
+        manga_library.publish_generated(project_dir)
         return records[str(page["number"])]
 
 

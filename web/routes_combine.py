@@ -10,10 +10,12 @@ import threading
 import queue
 import re
 import time
+import activity
 
 from flask import request, jsonify, Response
 import config
 import logger as sys_logger
+from pipeline import story_versions
 from pipeline.orchestrator import normalize_project_name
 
 logger = sys_logger.get_logger("api")
@@ -54,14 +56,15 @@ def register(app, server):
                 pipeline = server.PipelineOrchestrator(name, **server._current_pipeline_kwargs())
                 model = pipeline.cloud_model if pipeline._cloud_available else pipeline.local_model
                 from pipeline.manga import project_genre
-                generate(project_dir, text, model, force=True, genre=project_genre(project_dir))
+                return generate(project_dir, text, model, force=True, genre=project_genre(project_dir))
             except Exception as exc:
                 fail(project_dir, text, exc)
+                activity.progress("Scene prompt generation failed", status="failed", details={"error": str(exc)})
                 logger.exception("Unable to initialize scene prompt model")
             finally:
                 with server._generation_lock:
                     server._prompt_jobs.discard(key)
-        threading.Thread(target=run, daemon=True).start()
+        threading.Thread(target=activity.task(run, source="page-prompts", project=name, title="Scene prompt generation"), daemon=True).start()
         return jsonify({"status": "generating", "source": source}), 202
 
     # ─── API: Combine & Polish (Gemini) ─────────────────────────────
@@ -201,7 +204,7 @@ def register(app, server):
                     server._active_combines.pop(name, None)
                     server._combine_cancel_requests.discard(name)
 
-        thread = threading.Thread(target=run_combine, daemon=True)
+        thread = threading.Thread(target=activity.task(run_combine, source="polish", project=name, title="Polish story"), daemon=True)
         thread.start()
         return jsonify({"status": "started"})
 
@@ -262,47 +265,12 @@ def register(app, server):
     @app.route("/api/project/<name>/combine/version/<suffix>", methods=["GET"])
     def get_combine_version(name, suffix):
         name = normalize_project_name(name)
-        project_dir = os.path.join(config.PROJECTS_DIR, name)
-        
-        s_part = "" if suffix == "latest" else f"_{suffix}"
-        polished_path = os.path.join(project_dir, f"combined_polished{s_part}.md")
-        analysis_path = os.path.join(project_dir, f"story_analysis{s_part}.md")
-        original_path = os.path.join(project_dir, f"combined_original{s_part}.md")
-        
-        if not os.path.exists(polished_path):
-            return jsonify({"error": f"Version {suffix} not found"}), 404
-            
         try:
-            with open(polished_path, "r", encoding="utf-8") as f:
-                revised = f.read()
-            
-            analysis = ""
-            if os.path.exists(analysis_path):
-                with open(analysis_path, "r", encoding="utf-8") as f:
-                    analysis = f.read()
-                    
-            original_chars = os.path.getsize(original_path) if os.path.exists(original_path) else 0
-            
-            if suffix == "latest":
-                label = "Latest (Active)"
-            else:
-                try:
-                    timestamp_val = int(suffix)
-                    from datetime import datetime
-                    dt = datetime.fromtimestamp(timestamp_val)
-                    label = dt.strftime("%Y-%m-%d %H:%M:%S")
-                except ValueError:
-                    label = suffix.replace("_", " ")
-                    
-            return jsonify({
-                "suffix": suffix,
-                "label": label,
-                "analysis": analysis,
-                "revised": revised,
-                "original_chars": original_chars,
-                "revised_chars": len(revised),
-                "model": "Gemini Combined"
-            })
+            return jsonify(story_versions.read_version(os.path.join(config.PROJECTS_DIR, name), suffix))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        except FileNotFoundError as e:
+            return jsonify({"error": str(e)}), 404
         except Exception as e:
             return jsonify({"error": str(e)}), 500
 
@@ -310,45 +278,13 @@ def register(app, server):
     def rename_combine_version(name):
         name = normalize_project_name(name)
         data = request.json or {}
-        suffix = data.get("suffix")
-        new_name = data.get("new_name")
-        
-        if not suffix or not new_name:
-            return jsonify({"error": "suffix and new_name are required"}), 400
-            
-        import re as re_mod
-        new_suffix = re_mod.sub(r"[^\w\s-]", "", new_name).strip()
-        new_suffix = re_mod.sub(r"[\s]+", "_", new_suffix)
-        
-        if not new_suffix:
-            return jsonify({"error": "Invalid new name"}), 400
-            
-        project_dir = os.path.join(config.PROJECTS_DIR, name)
-        s_part = "" if suffix == "latest" else f"_{suffix}"
-        
-        src_original = os.path.join(project_dir, f"combined_original{s_part}.md")
-        src_polished = os.path.join(project_dir, f"combined_polished{s_part}.md")
-        src_analysis = os.path.join(project_dir, f"story_analysis{s_part}.md")
-        
-        if not os.path.exists(src_polished):
-            return jsonify({"error": f"Version {suffix} not found"}), 404
-            
-        tgt_original = os.path.join(project_dir, f"combined_original_{new_suffix}.md")
-        tgt_polished = os.path.join(project_dir, f"combined_polished_{new_suffix}.md")
-        tgt_analysis = os.path.join(project_dir, f"story_analysis_{new_suffix}.md")
-        
-        if os.path.exists(tgt_polished) and new_suffix != suffix:
-            return jsonify({"error": f"Version with name '{new_name}' already exists"}), 400
-            
         try:
-            if os.path.exists(src_original):
-                os.rename(src_original, tgt_original)
-            if os.path.exists(src_polished):
-                os.rename(src_polished, tgt_polished)
-            if os.path.exists(src_analysis):
-                os.rename(src_analysis, tgt_analysis)
-                
-            return jsonify({"status": "ok", "new_suffix": new_suffix, "new_label": new_name})
+            return jsonify(story_versions.rename_version(
+                os.path.join(config.PROJECTS_DIR, name), data.get("suffix"), data.get("new_name")))
+        except (ValueError, FileExistsError) as e:
+            return jsonify({"error": str(e)}), 400
+        except FileNotFoundError as e:
+            return jsonify({"error": str(e)}), 404
         except Exception as e:
             return jsonify({"error": str(e)}), 500
 
@@ -356,29 +292,14 @@ def register(app, server):
     def delete_combine_version(name):
         name = normalize_project_name(name)
         data = request.json or {}
-        suffix = data.get("suffix")
-        
-        if not suffix:
-            return jsonify({"error": "suffix is required"}), 400
-            
         project_dir = os.path.join(config.PROJECTS_DIR, name)
-        s_part = "" if suffix == "latest" else f"_{suffix}"
-        
-        files = [
-            os.path.join(project_dir, f"combined_original{s_part}.md"),
-            os.path.join(project_dir, f"combined_polished{s_part}.md"),
-            os.path.join(project_dir, f"story_analysis{s_part}.md")
-        ]
-        
-        deleted = False
         try:
-            for f in files:
-                if os.path.exists(f):
-                    os.remove(f)
-                    deleted = True
+            deleted = story_versions.delete_version(project_dir, data.get("suffix"))
             from pipeline.image_prompts import prune
             prune(project_dir)
             return jsonify({"status": "ok", "deleted": deleted})
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
         except Exception as e:
             return jsonify({"error": str(e)}), 500
 
@@ -388,20 +309,14 @@ def register(app, server):
         name = normalize_project_name(name)
         project_dir = os.path.join(config.PROJECTS_DIR, name)
         suffix = request.args.get("suffix", "latest")
-
-        s_part = "" if suffix == "latest" else f"_{suffix}"
-
-        if file_type == "original":
-            path = os.path.join(project_dir, f"combined_original{s_part}.md")
-            filename = f"{name}_combined_original{s_part}.md"
-        elif file_type == "polished":
-            path = os.path.join(project_dir, f"combined_polished{s_part}.md")
-            filename = f"{name}_combined_polished{s_part}.md"
-        elif file_type == "analysis":
-            path = os.path.join(project_dir, f"story_analysis{s_part}.md")
-            filename = f"{name}_story_analysis{s_part}.md"
-        else:
+        prefixes = {"original": "combined_original", "polished": "combined_polished", "analysis": "story_analysis"}
+        if file_type not in prefixes:
             return jsonify({"error": "Invalid file type"}), 400
+        try:
+            path = story_versions.paths(project_dir, suffix)[prefixes[file_type]]
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        filename = f"{name}_{os.path.basename(path)}"
 
         if not os.path.exists(path):
             return jsonify({"error": "File not found. Run Combine & Polish first."}), 404
@@ -422,22 +337,8 @@ def register(app, server):
         """Delete the combined story files (original, polished, analysis) including all old archived versions."""
         name = normalize_project_name(name)
         project_dir = os.path.join(config.PROJECTS_DIR, name)
-        
-        prefixes = [
-            "combined_original",
-            "combined_polished",
-            "story_analysis"
-        ]
-        
-        deleted = False
         try:
-            if os.path.exists(project_dir):
-                for fname in os.listdir(project_dir):
-                    if any(fname.startswith(prefix) for prefix in prefixes) and fname.endswith(".md"):
-                        path = os.path.join(project_dir, fname)
-                        os.remove(path)
-                        deleted = True
-            
+            deleted = story_versions.delete_all(project_dir)
             from pipeline.image_prompts import prune
             prune(project_dir)
             return jsonify({"status": "ok", "deleted": deleted})

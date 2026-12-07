@@ -15,6 +15,7 @@ import logging
 import re
 import time
 import uuid
+import activity
 from collections import deque
 from datetime import datetime, timezone
 
@@ -26,13 +27,15 @@ from pipeline.orchestrator import PipelineOrchestrator, normalize_project_name
 from pipeline.premise_architect import PremiseArchitect
 from pipeline.gemini_combiner import combine_chapters, analyze_and_polish, generate_whole_story
 from pipeline.errors import PipelineCancelledError
+from pipeline.project_lock import ProjectBusy, ProjectClaimDict, ProjectClaimSet, project_busy
 from models.base import ModelUnavailableError, RateLimitExhaustedError, QuotaExhaustedError
 from models.groq_model import GroqModel, GroqKeyManager
 from models.gemini_model import GeminiModel, GeminiKeyManager
 from models.openrouter_model import OpenRouterModel, OpenRouterKeyManager
 from models.llm import LlamaCPP, list_gguf_models, resolve_model_path, to_model_id
 from vision.router import vision_bp
-from web import env_store, routes_system, routes_projects, routes_generation, routes_combine, routes_manga, routes_story_pages
+from web import env_store, routes_system, routes_projects, routes_generation, routes_combine, routes_manga, routes_story_pages, routes_activity, routes_local_manga, routes_manga_library
+from web import routes_agent_authoring
 import logger as sys_logger
 
 sys_logger.init_logging()
@@ -115,7 +118,7 @@ class _EventChannel:
         return self._compat_subscription.get(timeout)
 
 # Global state for active generation
-_active_pipelines = {}
+_active_pipelines = ProjectClaimDict(lambda: config.PROJECTS_DIR)
 _event_queues = {}
 _cancel_requests = set()
 _generation_lock = threading.Lock()
@@ -137,11 +140,11 @@ else:
     _selected_backend = "local"
 _model_health_cache = {}
 _combine_queues = {}
-_active_combines = {}
+_active_combines = ProjectClaimDict(lambda: config.PROJECTS_DIR)
 _combine_results = {}
 _combine_cancel_requests = set()
-_manual_sessions = {}  # project_name -> {"pipeline": ..., "session": ..., "eq": ...}
-_maintenance_projects = set()
+_manual_sessions = ProjectClaimDict(lambda: config.PROJECTS_DIR)  # project_name -> session
+_maintenance_projects = ProjectClaimSet(lambda: config.PROJECTS_DIR)
 _CHAPTER_FILE_RE = re.compile(r"^chapter_(\d{3,})\.md$")
 _GROQ_MODEL_OPTION = "__groq_api__"
 _GEMINI_MODEL_OPTION = "__gemini_api__"
@@ -296,6 +299,13 @@ def _probe_local_model(model: str, force: bool = False) -> tuple[bool, str]:
 
 
 def _queue_event(eq: queue.Queue, message: dict, force: bool = False) -> bool:
+    event_type = message.get("type", "")
+    if event_type in ("status", "error", "done", "combine_status", "combine_error", "combine_done", "chapter_complete", "agent_start", "agent_complete"):
+        payload = message.get("payload")
+        detail = payload if isinstance(payload, dict) else {}
+        text = payload if isinstance(payload, str) else detail.get("step") or detail.get("error") or event_type.replace("_", " ")
+        final = "failed" if "error" in event_type else detail.get("status", "done") if event_type in ("done", "combine_done") else None
+        activity.progress(text, status=final, details={key: detail[key] for key in ("agent", "chapter_number", "scene", "words", "model") if key in detail})
     try:
         eq.put_nowait(message)
         return True
@@ -654,7 +664,7 @@ def _settings_payload() -> dict:
 
 
 # Process-wide set of (project, source) image-prompt jobs in flight.
-_prompt_jobs = set()
+_prompt_jobs = ProjectClaimSet(lambda: config.PROJECTS_DIR, project_key=lambda key: key[0])
 
 
 def _storage_pipeline(name: str) -> PipelineOrchestrator:
@@ -669,6 +679,7 @@ def _project_busy(name: str) -> bool:
         or name in _active_combines
         or name in _maintenance_projects
         or any(key[0] == name for key in _prompt_jobs)
+        or project_busy(config.PROJECTS_DIR, name)
     )
 
 
@@ -786,10 +797,15 @@ def launch_durable_job(name, pacing, chapter_count, pipeline_kwargs, requested_m
     with _generation_lock:
         if _project_busy(name):
             return jsonify({"error": "Generation already active"}), 409
-        job = store.claim(name, params, current)
-        if not job:
-            return jsonify({"error": "Job already owned or awaiting recovery"}), 409
         _active_pipelines[name] = None
+        try:
+            job = store.claim(name, params, current)
+            if not job:
+                _active_pipelines.pop(name, None)
+                return jsonify({"error": "Job already owned or awaiting recovery"}), 409
+        except Exception:
+            _active_pipelines.pop(name, None)
+            raise
         _cancel_requests.discard(name)
         eq = _event_queues.get(name) if job['attempts'] else None
         if eq is None:
@@ -845,6 +861,7 @@ def launch_durable_job(name, pacing, chapter_count, pipeline_kwargs, requested_m
             if transient:
                 store.finish(name, job['owner'], 'retry', type(error).__name__)
                 _queue_event(eq, _normalize_event('status', 'Job saved; automatically retrying after the provider recovers.'))
+                activity.progress('Job saved; waiting to retry after the provider recovers.', status='retry')
             else:
                 store.finish(name, job['owner'], 'failed', type(error).__name__)
                 _queue_event(eq, _normalize_event('error', {'error': str(error)}), force=True)
@@ -854,53 +871,47 @@ def launch_durable_job(name, pacing, chapter_count, pipeline_kwargs, requested_m
                 _active_pipelines.pop(name, None)
 
     threading.Thread(target=keep_lease, daemon=True).start()
-    threading.Thread(target=run_pipeline, daemon=True).start()
+    threading.Thread(target=activity.task(run_pipeline, source="generation", project=name, title="Story generation"), daemon=True).start()
     return jsonify({"status": "started", "chapters": job['remaining']})
 
 
 def _list_combine_versions(name):
-    project_dir = os.path.join(config.PROJECTS_DIR, name)
-    if not os.path.exists(project_dir):
-        return []
-    
-    versions = []
-    for fname in os.listdir(project_dir):
-        if fname.startswith("combined_polished") and fname.endswith(".md"):
-            if fname == "combined_polished.md":
-                suffix = "latest"
-                label = "Latest (Active)"
-            else:
-                suffix = fname[len("combined_polished_"):-len(".md")]
-                try:
-                    timestamp_val = int(suffix)
-                    from datetime import datetime
-                    dt = datetime.fromtimestamp(timestamp_val)
-                    label = dt.strftime("%Y-%m-%d %H:%M:%S")
-                except ValueError:
-                    label = suffix.replace("_", " ")
+    from pipeline import story_versions
+    return story_versions.list_versions(os.path.join(config.PROJECTS_DIR, name))
 
-            polished_path = os.path.join(project_dir, fname)
-            mtime = os.path.getmtime(polished_path)
-            revised_chars = os.path.getsize(polished_path)
-            
-            s_part = "" if suffix == "latest" else f"_{suffix}"
-            original_path = os.path.join(project_dir, f"combined_original{s_part}.md")
-            analysis_path = os.path.join(project_dir, f"story_analysis{s_part}.md")
-            
-            original_chars = os.path.getsize(original_path) if os.path.exists(original_path) else 0
-            has_analysis = os.path.exists(analysis_path)
-            
-            versions.append({
-                "suffix": suffix,
-                "label": label,
-                "timestamp": mtime,
-                "original_chars": original_chars,
-                "revised_chars": revised_chars,
-                "has_analysis": has_analysis
-            })
-    
-    versions.sort(key=lambda x: x["timestamp"])
-    return versions
+
+def _recover_page_prompt_jobs():
+    """Recover interrupted text intents; explicit stops and paid images stay paused."""
+    try:
+        projects = sorted(os.scandir(config.PROJECTS_DIR), key=lambda entry: entry.name)
+    except OSError:
+        return 0
+    recovered = 0
+    server = sys.modules[__name__]
+    for entry in projects:
+        try:
+            if not entry.is_dir(follow_symlinks=False) or normalize_project_name(entry.name) != entry.name:
+                continue
+            project_dir = entry.path
+            with open(os.path.join(project_dir, "story_pages", "run.json"), encoding="utf-8") as handle:
+                saved = json.load(handle)
+            if not isinstance(saved, dict) or saved.get("status") != "running":
+                continue
+            with open(os.path.join(project_dir, "state.json"), encoding="utf-8") as handle:
+                state = json.load(handle)
+            if not isinstance(state, dict):
+                continue
+            routes_story_pages.start_page_prompts(server, entry.name, project_dir,
+                                                  saved.get("settings"), recover=True)
+            recovered += 1
+            activity.record("Interrupted whole-story page prompts resumed automatically", source="page-prompts", project=entry.name)
+        except (OSError, ValueError, TypeError):
+            # A deleted project, an explicit Stop racing startup, or a busy
+            # worker must not prevent another project's recovery.
+            continue
+        except Exception:
+            logger.exception("Page-prompt recovery failed for %s; other projects will still be checked", entry.name)
+    return recovered
 
 
 def create_app():
@@ -908,21 +919,52 @@ def create_app():
     app.config["SECRET_KEY"] = os.getenv("FLASK_SECRET_KEY", os.urandom(24).hex())
     app.register_blueprint(vision_bp)
 
+    @app.errorhandler(ProjectBusy)
+    def _project_lease_busy(error):
+        return jsonify({"error": str(error), "code": "conflict"}), 409
+
     @app.before_request
     def _log_req_start():
         request._start_time = time.monotonic()
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.path.startswith("/api/"):
+            project = (request.view_args or {}).get("name", "")
+            path = request.path.lower()
+            source = next((value for key, value in (("local-manga", "local-manga"), ("page-prompts", "page-prompts"), ("image-prompts", "page-prompts"),
+                          ("manga", "manga"), ("vision", "vision"), ("premise", "premise"),
+                          ("combine", "polish"), ("generate", "generation"), ("model", "models"),
+                          ("bible", "memory")) if key in path), "api")
+            title = (request.endpoint or request.path).replace("_api", "").replace("_", " ").capitalize()
+            request._activity_scope = activity.operation(source, project, title)
+            request._activity_scope.__enter__()
 
     @app.after_request
     def _log_req_end(response):
+        scope = getattr(request, "_activity_scope", None)
+        if scope:
+            activity.progress(f"{request.method} {request.path} → {response.status_code}",
+                              status="failed" if response.status_code >= 400 else "done",
+                              details={"method": request.method, "path": request.path, "status_code": response.status_code,
+                                       "duration_seconds": round(time.monotonic() - request._start_time, 3)})
+            scope.__exit__(None, None, None)
+            request._activity_scope = None
+        if request.path.startswith("/api/activity") or request.path == "/api/logs":
+            return response
         if request.path.startswith("/static/"):
             return response
         duration = time.monotonic() - getattr(request, "_start_time", time.monotonic())
         if request.method != "GET" or duration > 0.4 or response.status_code >= 400:
-            logger.info(
+            logger.log(logging.ERROR if response.status_code >= 500 else logging.WARNING if response.status_code >= 400 else logging.INFO,
                 "HTTP %s %s -> %s (%.2fs)",
                 request.method, request.path, response.status_code, duration
             )
         return response
+
+    @app.teardown_request
+    def _activity_teardown(error):
+        scope = getattr(request, "_activity_scope", None)
+        if scope:
+            scope.__exit__(type(error) if error else None, error, error.__traceback__ if error else None)
+            request._activity_scope = None
 
     server = sys.modules[__name__]
     routes_system.register(app, server)
@@ -931,6 +973,10 @@ def create_app():
     routes_combine.register(app, server)
     routes_manga.register(app, server)
     routes_story_pages.register(app, server)
+    routes_local_manga.register(app, server)
+    routes_manga_library.register(app, server)
+    routes_activity.register(app, server)
+    routes_agent_authoring.register(app, server)
 
     # ─── Pages ────────────────────────────────────────────────────
     from web_ui import register_ui
@@ -938,16 +984,22 @@ def create_app():
 
     if os.getenv("STORY_AUTO_RESUME", "false").lower() in ("1", "true", "yes"):
         def recover_jobs():
-            from pipeline.job_store import JobStore
-            store = JobStore()
             while True:
+                # Run independently before prose recovery: a malformed/deleted
+                # orphaned prose job must not starve text adaptation recovery.
+                _recover_page_prompt_jobs()
                 try:
+                    from pipeline.job_store import JobStore
+                    store = JobStore()
                     for saved in store.recoverable():
-                        name = normalize_project_name(saved['project'])
-                        params = json.loads(saved['request'])
-                        with app.app_context():
-                            launch_durable_job(name, params['pacing'], params['chapter_count'],
-                                               params['pipeline_kwargs'], params.get('model', ''), params.get('manual_spec'))
+                        try:
+                            name = normalize_project_name(saved['project'])
+                            params = json.loads(saved['request'])
+                            with app.app_context():
+                                launch_durable_job(name, params['pacing'], params['chapter_count'],
+                                                   params['pipeline_kwargs'], params.get('model', ''), params.get('manual_spec'))
+                        except Exception:
+                            logger.exception("Prose job recovery failed; other projects will still be checked")
                 except Exception:
                     logger.exception("Job recovery failed; checking again shortly")
                 time.sleep(10)

@@ -306,6 +306,7 @@ class GroqModel(ReasoningStreamFilter, LLMInterface):
                 if account:
                     account.record_request()
                 dispatched = True
+                self._progress('generating', {'model': self.model, 'provider': 'groq'})
                 raw = client.chat.completions.with_raw_response.create(**kwargs)
                 self.scheduler.observe(reservation, raw.headers)
                 response = raw.parse()

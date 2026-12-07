@@ -6,6 +6,7 @@ time, so runtime changes and test patches of ``app.*`` keep applying.
 import json
 import os
 import threading
+import activity
 
 from flask import Response, jsonify, request, send_file
 import config
@@ -122,15 +123,16 @@ def register(app, server):
             try:
                 pipeline = server.PipelineOrchestrator(name, **server._current_pipeline_kwargs())
                 model = pipeline.cloud_model if pipeline._cloud_available else pipeline.local_model
-                manga.generate(project_dir, text, model, force=True, scene=scene,
+                return manga.generate(project_dir, text, model, force=True, scene=scene,
                                outline=manga.scene_outline(project_dir, number, text))
             except Exception as exc:
                 manga.fail(project_dir, text, exc)
+                activity.progress("Manga storyboard failed", status="failed", details={"error": str(exc)})
                 logger.exception("Manga storyboard failed")
             finally:
                 with server._generation_lock:
                     server._prompt_jobs.discard(key)
-        threading.Thread(target=run, daemon=True).start()
+        threading.Thread(target=activity.task(run, source="manga", project=name, title=f"Storyboard chapter {number}"), daemon=True).start()
         return jsonify({"status": "generating"}), 202
 
     @app.route("/api/project/<name>/manga/batch", methods=["GET", "POST"])

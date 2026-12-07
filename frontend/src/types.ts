@@ -11,6 +11,8 @@ export type View =
   | "logs"
   | "manga"
   | "page-prompts"
+  | "local-manga"
+  | "manga-pages"
   | "vision"
   | "settings";
 export interface Character {
@@ -19,20 +21,38 @@ export interface Character {
   [key: string]: unknown;
 }
 export interface StoryPageSettings {
+  model_backend?: "selected" | "groq";
+  groq_model?: string;
   color: "color" | "bw";
   reading: "rtl" | "ltr";
   aspect: string;
   panels_per_page: number;
 }
+export interface StoryChapterCoverage {
+  number: number;
+  title: string;
+  status: "complete" | "in_progress" | "pending" | "empty" | "stale";
+  scenes_done: number;
+  scenes_total: number;
+  pages: number;
+}
 export interface StoryPagePrompts {
+  has_saved_data?: boolean;
+  saved_files?: { text: string; json: string; pages: string };
   status: "idle" | "running" | "stopping" | "stopped" | "failed" | "ready";
+  phase?: string;
   settings: StoryPageSettings;
   stale: boolean;
   message?: string;
   error?: string;
   chapters?: number;
+  chapters_done?: number;
+  chapter_coverage?: StoryChapterCoverage[];
   scenes_total?: number;
   scenes_done?: number;
+  retry_count?: number;
+  retry_at?: number;
+  recovered_scenes?: number;
   warnings: string[];
   pages: {
     number: number;
@@ -40,9 +60,157 @@ export interface StoryPagePrompts {
     scene: number;
     prompt: string;
     adaptation: { approach: string; note: string };
+    recovery?: {
+      method: "schema_repair" | "minimal_storyboard" | "validated_partial";
+      attempts: number;
+      reasons: string[];
+    };
+    context?: {
+      transition: string;
+      continuity_label: string;
+      location: string;
+      time: string;
+    };
     layout: { tiers: number; boxes: MangaBox[] };
     references: (MangaReference & { available: boolean })[];
   }[];
+}
+export interface StoryPageImageSettings {
+  model: string;
+  quality: "low" | "medium" | "high";
+}
+export interface LocalMangaSettings {
+  groq_model: string;
+  visual_style?: "realistic" | "cartoon";
+  start_chapter: number;
+  end_chapter: number;
+  pacing?: "scene";
+  steps: number;
+  width: number;
+  height: number;
+}
+export interface LocalMangaCharacter {
+  name: string;
+  expression: string;
+  pose: string;
+  action: string;
+  outfit: string;
+  visible_region?: "face" | "hands" | "upper_body" | "full";
+  coverage?: string;
+}
+export interface LocalMangaPanel {
+  size: string;
+  shot: string;
+  angle: string;
+  setting: string;
+  lighting: string;
+  description: string;
+  focus: "interaction" | "faces" | "hands" | "detail" | "environment";
+  wardrobe_stage?: number;
+  characters: LocalMangaCharacter[];
+  extras: string;
+  dialogue: MangaLine[];
+  seed?: number;
+}
+export interface LocalMangaScript {
+  panels: LocalMangaPanel[];
+  page_turn_hook?: string;
+}
+export interface LocalMangaVersion {
+  id: number;
+  revision: number;
+  image_url?: string;
+  created_at?: number;
+  current?: boolean;
+}
+export interface LocalMangaPage {
+  number: number;
+  display_number?: number;
+  scene_page_index?: number;
+  superseded?: boolean;
+  archived?: boolean;
+  chapter: number;
+  scene: number;
+  panel_count: number;
+  status: string;
+  prompt: string;
+  image_url?: string;
+  error?: string;
+  revision?: number;
+  dirty?: boolean;
+  script?: LocalMangaScript;
+  allowed_names?: string[];
+  versions?: LocalMangaVersion[];
+}
+export interface LocalMangaState {
+  status: "idle" | "running" | "stopping" | "stopped" | "ready" | "failed";
+  phase?: string;
+  message?: string;
+  error?: string;
+  settings: LocalMangaSettings;
+  chapters: { number: number; title: string; scenes_total: number }[];
+  pages: LocalMangaPage[];
+  archived_pages?: LocalMangaPage[];
+  can_continue?: boolean;
+  cast_names?: string[];
+  cursor?: {
+    chapter?: number;
+    scene?: number;
+    page?: number;
+    phase?: string;
+    scenes_done?: number;
+    scenes_total?: number;
+  };
+  comfy: {
+    reachable: boolean;
+    can_start?: boolean;
+    url: string;
+    error?: string;
+    models_ready: boolean;
+    missing: string[];
+  };
+  scenes_done: number;
+  scenes_total: number;
+  pages_done: number;
+}
+export interface StoryPageImageRender {
+  number: number;
+  status: "queued" | "rendering" | "ready" | "failed" | "stale";
+  url?: string;
+  file?: string;
+  error?: string;
+  missing_references?: string[];
+  generated_references?: string[];
+  updated_at?: number;
+}
+export interface StoryPageCharacterReference {
+  id: string;
+  name: string;
+  variant: string;
+  label: string;
+  origin: "provided" | "generated";
+  status: "ready" | "missing" | "generating" | "failed";
+  description: string;
+  file?: string;
+  url?: string;
+  error?: string;
+  generated_at?: number;
+}
+export interface StoryPageImages {
+  status: "idle" | "running" | "stopping" | "stopped" | "ready" | "failed";
+  message: string;
+  error: string;
+  phase?: string;
+  current_character?: string;
+  characters?: StoryPageCharacterReference[];
+  current_page?: number;
+  pages_total: number;
+  pages_done: number;
+  pages_failed: number;
+  settings: StoryPageImageSettings;
+  connection: { configured: boolean; label: string; message: string };
+  renders: StoryPageImageRender[];
+  warnings: string[];
 }
 export interface Metadata {
   title?: string;
@@ -326,4 +494,33 @@ export interface Activity {
   generation: boolean;
   combine: boolean;
   manual: boolean;
+}
+export interface ActivityEvent {
+  id: number;
+  timestamp: string;
+  level: string;
+  source: string;
+  project: string;
+  operation: string;
+  message: string;
+  details: Record<string, unknown>;
+}
+export interface ActivityFeed {
+  events: ActivityEvent[];
+  has_more: boolean;
+  next_before: number | null;
+  counts: Record<string, number>;
+  projects: string[];
+  server_time: string;
+  active: {
+    id: string;
+    source: string;
+    project: string;
+    title: string;
+    status: string;
+    message: string;
+    started: number;
+    updated: number;
+    details: Record<string, unknown>;
+  }[];
 }

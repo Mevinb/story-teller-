@@ -3,8 +3,8 @@
 ## Verify changes
 ```bash
 source venv/bin/activate
-python -m pytest -q -p no:cacheprovider          # full suite (~20s)
-python -m pyflakes app.py config.py web agents pipeline models memory vision | grep -v "imported but unused"
+python -m pytest -q -p no:cacheprovider          # full suite (~60s)
+python -m pyflakes app.py config.py web agents pipeline models memory vision storyteller_mcp.py mcp_studio | grep -v "imported but unused"
 bash -n start.sh scripts/run_llama_server.sh && bash -c 'set -a; source .env'   # .env must stay bash-sourceable
 cd frontend && pnpm typecheck && pnpm format:check
 cd frontend && pnpm test                          # Playwright; fixture server on :5017
@@ -57,6 +57,22 @@ If Playwright reports a missing `chromium_headless_shell-<N>`, run
   panel/page renders and draws balloons; line `pos` is the balloon centre as
   panel fractions. Built pages: `renders/<digest>_pNN_lettered.png` plus
   `<digest>.lettered.json` (bubble boxes for the drag editor).
+- MCP server: `storyteller_mcp.py` (13 core authoring tools on
+  `pipeline/agent_authoring.py`) + `mcp_studio/` (28 studio-feature tools, one per
+  area with an `action` argument). `mcp_studio/local.py` = model-free ops on storage
+  (same pipeline functions as the routes, `project_guard` where the studio claims a
+  project); `mcp_studio/studio.py` = HTTP client for the running studio (models,
+  background jobs, SSE event reads, `start.sh` launcher); `mcp_studio/host.py` =
+  prepare/save so the host agent's model storyboards manga / writes scene prompts
+  (uses `manga.storyboard_request`, `image_prompts.request`/`highlights_from` and a
+  replay model). Importing `storyteller_mcp` must not import `config`/`models`
+  (test enforced): keep app imports lazy inside tool calls. Tool count is asserted
+  in `test_storyteller_standalone.py` and `test_storyteller_mcp_studio.py`.
+  Combine & Polish version files live in `pipeline/story_versions.py` (routes + MCP).
+  Every harness (Claude Code/Desktop, Codex, Cursor, Windsurf, VS Code, Copilot CLI,
+  Gemini, Antigravity, Cline, OpenCode, Devin) launches `start_mcp.sh`; list in
+  `docs/MCP.md`. Smoke-test MCP changes on a copy (`--projects-dir /tmp/...`), never
+  the real `projects/`; set `STORY_ACTIVITY_DB` to a temp file outside pytest.
 - `models/llm.py`: llama-server preferred (cached health probe); in-process
   fallback only when the server is unreachable before the first token.
 - Server: the :8080 process is a router (`--models-dir ~/Models` +

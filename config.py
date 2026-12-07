@@ -276,6 +276,6 @@ SSE_QUEUE_MAXSIZE = int(os.getenv("SSE_QUEUE_MAXSIZE", "1000"))
 VISION_BACKEND = os.getenv("VISION_BACKEND", "local").lower()
 OLLAMA_VISION_URL = os.getenv("OLLAMA_VISION_URL", "http://localhost:11434")
 COMFYUI_URL = os.getenv("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
-# Started with "--port <COMFYUI_URL port>" when a manga batch finds a local ComfyUI offline.
+# Started with "--port <COMFYUI_URL port>" when a manga batch or Local manga action finds it offline.
 COMFYUI_LAUNCHER = os.path.expanduser(os.getenv("COMFYUI_LAUNCHER", "~/.local/bin/comfyui"))
 OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "moondream")

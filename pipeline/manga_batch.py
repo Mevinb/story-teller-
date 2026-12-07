@@ -7,10 +7,12 @@ current step finish, so no GPU work is thrown away. Progress is kept in
 ``projects/<p>/manga/batch.json``.
 """
 import glob
+import logging
 import os
 import re
 import threading
 import time
+import activity
 
 from pipeline import manga, manga_comfy
 from pipeline.manga_render import flatten
@@ -72,6 +74,8 @@ def _update(project_dir, **changes):
         state = _RUNNING[project_dir]["state"]
         state.update(changes, updated_at=time.time())
         manga._write_json(_path(project_dir), state)
+    activity.progress(state.get("message", "Making manga"), status=state.get("status"),
+                      details={key: state[key] for key in ("chapter", "page", "pages", "pages_done", "step", "error") if key in state})
 
 
 def _bump(project_dir, field, **changes):
@@ -85,6 +89,7 @@ def _stopping(project_dir):
         return _RUNNING[project_dir]["stop"].is_set()
 
 
+@activity.tracked("manga", "Whole-project manga production")
 def _run(project, project_dir, storyboard_chapter, client, log_path):
     final = {}
     try:
@@ -115,9 +120,14 @@ def _run(project, project_dir, storyboard_chapter, client, log_path):
                 _update(project_dir, page=page["number"], pages=len(pages))
                 _page(project, project_dir, text, number, page, client, log_path)
         stopped = _stopping(project_dir)
+        with _LOCK:
+            skipped = len(_RUNNING[project_dir]["state"]["skipped"])
         final = {"status": "stopped" if stopped else "done", "step": "",
-                 "message": "Stopped. Press Start to resume." if stopped else "Every chapter is rendered and lettered."}
+                 "message": "Stopped. Press Start to resume." if stopped else
+                 f"Finished with {skipped} skipped chapter(s). Review the warnings." if skipped else
+                 "Every chapter is rendered and lettered."}
     except Exception as exc:
+        logging.getLogger(__name__).exception("Manga production failed")
         final = {"status": "failed", "step": "", "error": str(exc)[:400],
                  "message": "Stopped on an error. Fix it and press Start to resume."}
     finally:
@@ -127,6 +137,7 @@ def _run(project, project_dir, storyboard_chapter, client, log_path):
 
 
 def _skip(project_dir, note):
+    activity.record(note, level="warning", source="manga", project=os.path.basename(project_dir))
     with _LOCK:
         skipped = _RUNNING[project_dir]["state"]["skipped"] + [note]
     _update(project_dir, skipped=skipped)

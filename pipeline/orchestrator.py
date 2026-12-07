@@ -400,6 +400,10 @@ class PipelineOrchestrator(
 
     def _log(self, message: str, level: str = "info", details: dict = None):
         """Emit a detailed log entry for the live logs view."""
+        logger.log({"error": logging.ERROR, "warn": logging.WARNING, "warning": logging.WARNING,
+                    "debug": logging.DEBUG}.get(level, logging.INFO), message,
+                   extra={"project": getattr(self, "project_name", ""), "activity_source": "generation",
+                          "activity_details": details or {}})
         entry = {
             "timestamp": datetime.now().strftime("%H:%M:%S.%f")[:-3],
             "level": level,

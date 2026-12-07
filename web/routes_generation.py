@@ -6,6 +6,7 @@ request time, so runtime changes and test patches of ``app.*`` keep applying.
 """
 import json
 import threading
+import activity
 import queue
 
 from flask import request, jsonify, Response
@@ -179,7 +180,7 @@ def register(app, server):
                 with server._generation_lock:
                     server._active_pipelines.pop(name, None)
 
-        thread = threading.Thread(target=run_scene, daemon=True)
+        thread = threading.Thread(target=activity.task(run_scene, source="generation", project=name, title="Manual scene generation"), daemon=True)
         thread.start()
 
         scene_number = session["scene_counter"] + 1
@@ -316,7 +317,7 @@ def register(app, server):
                     if success:
                         server._manual_sessions.pop(name, None)
 
-        thread = threading.Thread(target=run_finish, daemon=True)
+        thread = threading.Thread(target=activity.task(run_finish, source="generation", project=name, title="Finish manual chapter"), daemon=True)
         thread.start()
 
         return jsonify({"status": "finishing", "scenes_count": len(session["completed_scenes"])})
@@ -523,7 +524,7 @@ def register(app, server):
                 with server._generation_lock:
                     server._active_pipelines.pop(name, None)
 
-        thread = threading.Thread(target=run_scene, daemon=True)
+        thread = threading.Thread(target=activity.task(run_scene, source="generation", project=name, title="Generate branch scene"), daemon=True)
         thread.start()
 
         scene_number = session["scene_counter"] + 1

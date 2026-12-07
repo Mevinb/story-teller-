@@ -17,6 +17,8 @@ import { Logs } from "./views/Logs";
 import { Vision } from "./views/Vision";
 import { Manga } from "./views/Manga";
 import { StoryPages } from "./views/StoryPages";
+import { LocalManga } from "./views/LocalManga";
+import { MangaPages } from "./views/MangaPages";
 import { Settings } from "./views/Settings";
 
 const storyViews: { id: View; label: string }[] = [
@@ -24,8 +26,10 @@ const storyViews: { id: View; label: string }[] = [
   { id: "generate", label: "Auto studio" },
   { id: "manual", label: "Manual studio" },
   { id: "reader", label: "Reader" },
+  { id: "manga-pages", label: "Manga pages" },
   { id: "manga", label: "Manga" },
   { id: "page-prompts", label: "Page prompts" },
+  { id: "local-manga", label: "Local manga" },
   { id: "combine", label: "Polish" },
   { id: "bible", label: "Story bible" },
   { id: "logs", label: "Activity" },
@@ -44,7 +48,7 @@ function readLocation(): { view: View; project: string } {
   let view = params.get("view") || "library";
   if (
     !allViews.includes(view) ||
-    (!project && storyViews.some((v) => v.id === view))
+    (!project && storyViews.some((v) => v.id === view && v.id !== "logs"))
   )
     view = "library";
   return { view: view as View, project };
@@ -143,12 +147,15 @@ export default function App() {
               { id: "library", label: "Story library" },
               { id: "vision", label: "Visual references" },
               { id: "settings", label: "Settings" },
+              { id: "logs", label: "System activity" },
             ] as const
           ).map((v) => (
             <button
               key={v.id}
               aria-current={route.view === v.id ? "page" : undefined}
-              onClick={() => navigate(v.id)}
+              onClick={() =>
+                navigate(v.id, v.id === "logs" ? "" : route.project)
+              }
             >
               {v.label}
             </button>
@@ -201,6 +208,11 @@ export default function App() {
           {mounted("settings") && (
             <div hidden={route.view !== "settings"}>
               <Settings catalog={catalog.data} onChanged={catalog.reload} />
+            </div>
+          )}
+          {!route.project && mounted("logs") && (
+            <div hidden={route.view !== "logs"}>
+              <Logs project="" active={route.view === "logs"} />
             </div>
           )}
           {route.project && (
@@ -295,9 +307,19 @@ function Workspace({
     "page-prompts": (
       <StoryPages project={project} active={view === "page-prompts"} />
     ),
+    "local-manga": (
+      <LocalManga
+        project={project}
+        active={view === "local-manga"}
+        catalog={catalog}
+      />
+    ),
+    "manga-pages": (
+      <MangaPages project={project} active={view === "manga-pages"} />
+    ),
     combine: <Combine project={project} catalog={catalog} stream={combine} />,
     bible: <Bible project={project} active={view === "bible"} />,
-    logs: <Logs generation={generation} combine={combine} />,
+    logs: <Logs project={project} active={view === "logs"} />,
     edit: (
       <ProjectForm
         project={project}

@@ -8,12 +8,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ['STORY_AUTO_RESUME'] = 'false'
 os.environ['EMBEDDING_LOCAL_FILES_ONLY'] = 'true'
 
-import config
-import app as server
-from memory.state_manager import StateManager
-
 def main():
     with tempfile.TemporaryDirectory(prefix='story-react-browser-') as scratch:
+        os.environ['STORY_ACTIVITY_DB'] = str(Path(scratch) / 'activity.sqlite3')
+        import config
+        import app as server
+        from memory.state_manager import StateManager
         config.PROJECTS_DIR = str(Path(scratch) / 'projects')
         server._ENV_PATH = str(Path(scratch) / '.env')
         directory = Path(config.PROJECTS_DIR) / 'browser_fixture'

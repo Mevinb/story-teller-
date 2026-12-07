@@ -1,0 +1,5 @@
+# Optional manual installation for the standalone MCP server.
+# start_mcp.sh can also resolve these through uv script dependencies.
+# No inference, embedding, GPU or web-app packages are needed.
+mcp>=2.3.0,<3
+httpx>=0.28.1,<1

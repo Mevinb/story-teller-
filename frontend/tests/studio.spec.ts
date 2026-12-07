@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { streamReducer, initialStream } from "../src/stream";
+import type { StoryPagePrompts } from "../src/types";
 
 const state = {
   metadata: {
@@ -625,6 +626,15 @@ test("whole story page prompts support generation, pause, chapter filtering and 
       approach: chapter === 1 ? "exterior" : "conversation",
       note: "A quiet view carries the story forward.",
     },
+    context: {
+      transition: chapter === 1 ? "new_scene" : "continuation",
+      continuity_label:
+        chapter === 1
+          ? "Starting a new scene."
+          : "Continuing from previous page 1.",
+      location: "island archive",
+      time: "evening",
+    },
     prompt: `Create a photographic graphic novel page ${number}. Realistic people in the archive.`,
     layout: { tiers: 1, boxes: [{ panel: 1, x: 0, y: 0, w: 1, h: 1 }] },
     references: [
@@ -691,6 +701,12 @@ test("whole story page prompts support generation, pause, chapter filtering and 
     page.getByRole("article", { name: "Page prompt 2", exact: true }),
   ).toContainText("Chapter 2");
   await expect(
+    page.getByRole("article", { name: "Page prompt 2", exact: true }),
+  ).toContainText("Continuing from previous page 1.");
+  await expect(
+    page.getByRole("article", { name: "Page prompt 2", exact: true }),
+  ).toContainText("island archive");
+  await expect(
     page.getByRole("link", { name: "Prompts + references", exact: true }),
   ).toHaveAttribute(
     "href",
@@ -726,7 +742,9 @@ test("whole story page prompts support generation, pause, chapter filtering and 
   result = { ...result, stale: true };
   await page.reload();
   await expect(
-    page.getByText("The story or cast has changed.", { exact: false }),
+    page.getByText("The story, cast, or prompt-planning rules have changed.", {
+      exact: false,
+    }),
   ).toBeVisible();
   await expect(
     page.getByRole("link", { name: "Download prompts", exact: true }),
@@ -942,7 +960,9 @@ test("manga view storyboards chapters, switches prompt formats, and edits the ca
   );
   await page.goto("/#view=reader&project=atlas");
   await page.getByRole("button", { name: "Chapter 2", exact: false }).click();
-  await page.getByRole("button", { name: "Manga pages", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Make chapter manga", exact: true })
+    .click();
   await expect(
     page.getByRole("combobox", { name: "Chapter", exact: true }),
   ).toHaveValue("2");
@@ -1117,4 +1137,731 @@ test("manga view storyboards chapters, switches prompt formats, and edits the ca
       body: { ...style, reading: "ltr" },
     },
   ]);
+});
+
+test("system activity shows all sources, running work, history, diagnostics and filters", async ({
+  page,
+}) => {
+  await fixtures(page);
+  const event = (
+    id: number,
+    source: string,
+    message: string,
+    level = "info",
+  ) => ({
+    id,
+    source,
+    message,
+    level,
+    timestamp: "2026-11-28T12:30:05Z",
+    project: "atlas",
+    operation: "operation-test",
+    details: {
+      model: "Qwen3.5",
+      traceback: level === "error" ? "GPU allocation failed" : "",
+    },
+  });
+  const events = [
+    event(5, "page-prompts", "Adapting chapter 2, scene 3"),
+    event(4, "models", "Loading Qwen model"),
+    event(3, "vision", "Reference analysis complete"),
+    event(2, "render", "Panel render failed", "error"),
+    event(1, "generation", "Chapter saved"),
+  ];
+  let requests = 0,
+    fail = false;
+  await page.route("**/api/activity**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/raw")) {
+      await route.fulfill({
+        json: {
+          available: true,
+          file: "comfyui.log",
+          lines: [
+            "ComfyUI: sampling panel 2",
+            "<script>plain log text</script>",
+          ],
+          notice: "Showing the latest 400 lines.",
+        },
+      });
+      return;
+    }
+    requests++;
+    if (fail) {
+      await route.fulfill({
+        status: 503,
+        json: { error: "Activity connection unavailable" },
+      });
+      return;
+    }
+    const selected = events.filter(
+      (item) =>
+        (!url.searchParams.get("source") ||
+          item.source === url.searchParams.get("source")) &&
+        (!url.searchParams.get("level") ||
+          item.level === url.searchParams.get("level")) &&
+        (!url.searchParams.get("q") ||
+          item.message
+            .toLowerCase()
+            .includes(url.searchParams.get("q")!.toLowerCase())),
+    );
+    const before = Number(url.searchParams.get("before") || 999);
+    const rows = selected.filter((item) => item.id < before).slice(0, 3);
+    await route.fulfill({
+      json: {
+        events: rows,
+        active: [
+          {
+            id: "active",
+            source: "page-prompts",
+            project: "atlas",
+            title: "Whole-story page prompts",
+            message: "Adapting chapter 2, scene 3 of 6",
+            status: "running",
+            started: 1795868800,
+            updated: 1795868900,
+            details: { scenes_done: 2 },
+          },
+        ],
+        counts: { info: 4, error: 1 },
+        projects: ["atlas"],
+        next_before: rows.at(-1)?.id || null,
+        has_more: selected.some((item) => item.id < (rows.at(-1)?.id || 0)),
+        server_time: "2026-11-28T12:30:05Z",
+      },
+    });
+  });
+  await page.goto("/#view=logs&project=atlas");
+  await expect(
+    page.getByRole("heading", { name: "Across the studio." }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Running operations" }),
+  ).toContainText("Adapting chapter 2, scene 3 of 6");
+  await expect(page.getByRole("list", { name: "System events" })).toContainText(
+    "Reference analysis complete",
+  );
+  await page.getByRole("button", { name: "Older events", exact: true }).click();
+  await expect(page.getByRole("list", { name: "System events" })).toContainText(
+    "Panel render failed",
+  );
+  await page.getByText("Panel render failed", { exact: true }).click();
+  await expect(page.getByRole("list", { name: "System events" })).toContainText(
+    "GPU allocation failed",
+  );
+  await page.getByRole("button", { name: "Back to latest events" }).click();
+  await page
+    .getByLabel("Activity source", { exact: true })
+    .selectOption("render");
+  await expect(page.getByRole("list", { name: "System events" })).toContainText(
+    "Panel render failed",
+  );
+  await expect(
+    page.getByRole("list", { name: "System events" }),
+  ).not.toContainText("Loading Qwen model");
+  await page
+    .getByLabel("Activity level", { exact: true })
+    .selectOption("error");
+  await page.getByLabel("Search system activity").fill("no matching phrase");
+  await expect(
+    page.getByRole("heading", { name: "No matching activity" }),
+  ).toBeVisible();
+  await page.getByLabel("Search system activity").fill("");
+  await page.getByLabel("Activity source", { exact: true }).selectOption("");
+  await page.getByLabel("Activity level", { exact: true }).selectOption("");
+  await page.getByRole("button", { name: "Pause live updates" }).click();
+  await expect(
+    page.getByRole("button", { name: "Resume live updates" }),
+  ).toBeVisible();
+  await page.waitForTimeout(300);
+  const pausedCount = requests;
+  await page.waitForTimeout(2200);
+  expect(requests).toBe(pausedCount);
+  await page.screenshot({
+    path: "test-results/activity-desktop.png",
+    fullPage: true,
+  });
+  await page
+    .getByRole("button", { name: "Diagnostic files", exact: true })
+    .click();
+  await page.getByLabel("Diagnostic log file").selectOption("comfyui");
+  await expect(page.getByLabel("Diagnostic log output")).toContainText(
+    "sampling panel 2",
+  );
+  await expect(page.getByLabel("Diagnostic log output")).toContainText(
+    "<script>plain log text</script>",
+  );
+  await page
+    .getByRole("button", { name: "Event history", exact: true })
+    .click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+  await page.screenshot({
+    path: "test-results/activity-mobile.png",
+    fullPage: true,
+  });
+  fail = true;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Activity connection unavailable",
+  );
+  fail = false;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(
+    page.getByRole("link", { name: "Download logs", exact: true }),
+  ).toHaveAttribute("href", "/api/activity/export?&limit=5000");
+});
+
+test("real Flask activity survives reload and works without choosing a project", async ({
+  page,
+}) => {
+  const response = await page.request.post("/api/browser_activity_probe");
+  expect(response.status()).toBe(404);
+  await page.goto("/#view=logs");
+  await expect(
+    page.getByRole("heading", { name: "Across the studio." }),
+  ).toBeVisible();
+  await page
+    .getByLabel("Search system activity")
+    .fill("browser_activity_probe");
+  await expect(page.getByRole("list", { name: "System events" })).toContainText(
+    "browser_activity_probe",
+  );
+  await page.reload();
+  await page
+    .getByLabel("Search system activity")
+    .fill("browser_activity_probe");
+  await expect(page.getByRole("list", { name: "System events" })).toContainText(
+    "browser_activity_probe",
+  );
+  await page
+    .getByRole("button", { name: "Diagnostic files", exact: true })
+    .click();
+  await expect(page.getByLabel("Diagnostic log output")).toBeVisible();
+});
+
+test("saved page prompts can be cleared with confirmation and regenerated", async ({
+  page,
+}) => {
+  await fakeStreams(page);
+  await fixtures(page);
+  const settings = {
+    color: "color",
+    reading: "ltr",
+    aspect: "2:3",
+    panels_per_page: 4,
+  };
+  const prompt = (chapter: number) => ({
+    number: 1,
+    chapter,
+    scene: 1,
+    prompt: "A photographic page in the archive.",
+    adaptation: { approach: "direct", note: "A quiet exchange." },
+    layout: { tiers: 1, boxes: [{ panel: 1, x: 0, y: 0, w: 1, h: 1 }] },
+    references: [],
+  });
+  const empty = {
+    status: "idle",
+    settings,
+    stale: false,
+    has_saved_data: false,
+    pages: [],
+    warnings: [],
+    scenes_done: 0,
+  };
+  let result = {
+    ...empty,
+    status: "ready",
+    has_saved_data: true,
+    pages: [prompt(2)],
+    scenes_done: 1,
+  };
+  let deletes = 0,
+    rejectClear = true;
+  await page.route("**/api/project/atlas/page-prompts", async (route) => {
+    if (route.request().method() === "DELETE") {
+      deletes++;
+      expect(route.request().postData()).toBeNull();
+      if (rejectClear) {
+        await route.fulfill({
+          status: 409,
+          json: { error: "Stop generation before clearing saved prompts." },
+        });
+        return;
+      }
+      result = { ...empty, pages: [] as ReturnType<typeof prompt>[] };
+    } else if (route.request().method() === "POST") {
+      result = {
+        ...empty,
+        status: "ready",
+        has_saved_data: true,
+        pages: [prompt(1)],
+        scenes_done: 1,
+      };
+    }
+    await route.fulfill({ json: result });
+  });
+  await page.goto("/#view=page-prompts&project=atlas");
+  await expect(
+    page.getByRole("article", { name: "Page prompt 1", exact: true }),
+  ).toBeVisible();
+  await page.getByLabel("Show chapters").selectOption("2");
+  const clear = page.getByRole("button", {
+    name: "Clear all saved prompts",
+    exact: true,
+  });
+  await clear.click();
+  const dialog = page.getByRole("dialog", { name: "Confirm action" });
+  await expect(dialog).toContainText("saved page prompts and cached scenes");
+  await expect(dialog).toContainText(
+    "story chapters, character references and prompt settings will be kept",
+  );
+  await dialog
+    .getByRole("button", { name: "Keep working", exact: true })
+    .click();
+  expect(deletes).toBe(0);
+  await expect(
+    page.getByRole("article", { name: "Page prompt 1", exact: true }),
+  ).toBeVisible();
+  await clear.click();
+  await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Stop generation before clearing",
+  );
+  await expect(
+    page.getByRole("article", { name: "Page prompt 1", exact: true }),
+  ).toBeVisible();
+  rejectClear = false;
+  await clear.click();
+  await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(
+    page.getByRole("article", { name: "Page prompt 1", exact: true }),
+  ).toHaveCount(0);
+  await expect(clear).toBeDisabled();
+  await expect(
+    page.getByRole("link", { name: "Download prompts", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByText("Saved page prompts and cached scenes cleared.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Generate whole story prompts", exact: true })
+    .click();
+  await expect(
+    page.getByRole("article", { name: "Page prompt 1", exact: true }),
+  ).toContainText("Chapter 1");
+  await expect(page.getByLabel("Show chapters")).toHaveValue("0");
+  expect(deletes).toBe(2);
+});
+
+test("clear saved prompts supports old caches and stays disabled during generation", async ({
+  page,
+}) => {
+  await fakeStreams(page);
+  const data = {
+    status: "running",
+    settings: {
+      color: "color",
+      reading: "rtl",
+      aspect: "2:3",
+      panels_per_page: 4,
+    },
+    stale: false,
+    has_saved_data: true,
+    pages: [],
+    warnings: [],
+    scenes_done: 0,
+  };
+  await fixtures(page, { "/api/project/atlas/page-prompts": data });
+  await page.goto("/#view=page-prompts&project=atlas");
+  const clear = page.getByRole("button", {
+    name: "Clear all saved prompts",
+    exact: true,
+  });
+  await expect(clear).toBeDisabled();
+  data.status = "stopping";
+  await page.reload();
+  await expect(clear).toBeDisabled();
+  data.status = "stopped";
+  await page.reload();
+  await expect(clear).toBeEnabled();
+});
+
+test("page prompt polling keeps the screen stable and recovers after a failed refresh", async ({
+  page,
+}) => {
+  await fakeStreams(page);
+  await fixtures(page);
+  const base = {
+    status: "running",
+    settings: {
+      color: "color",
+      reading: "rtl",
+      aspect: "2:3",
+      panels_per_page: 4,
+    },
+    stale: false,
+    has_saved_data: true,
+    pages: [],
+    warnings: [],
+    scenes_total: 3,
+    scenes_done: 0,
+    message: "Waiting for the local model to finish loading.",
+  };
+  let polls = 0,
+    failNext = false,
+    finish = false;
+  const completed = {
+    number: 1,
+    chapter: 1,
+    scene: 1,
+    prompt: "A cinematic page of the station.",
+    adaptation: { approach: "direct", note: "" },
+    layout: { tiers: 1, boxes: [{ panel: 1, x: 0, y: 0, w: 1, h: 1 }] },
+    references: [],
+  };
+  await page.route("**/api/project/atlas/page-prompts", async (route) => {
+    polls++;
+    if (polls > 1) await new Promise((resolve) => setTimeout(resolve, 600));
+    if (failNext) {
+      failNext = false;
+      await route.fulfill({
+        status: 503,
+        json: { error: "Temporary status connection failure" },
+      });
+      return;
+    }
+    await route.fulfill({
+      json: finish
+        ? {
+            ...base,
+            status: "ready",
+            pages: [completed],
+            scenes_done: 3,
+            message: "Every saved chapter has page prompts.",
+          }
+        : base,
+    });
+  });
+  await page.goto("/#view=page-prompts&project=atlas");
+  const progress = page.getByRole("region", { name: "Page prompt progress" });
+  await expect(progress).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "The whole story starts here." }),
+  ).toHaveCount(0);
+  await page.evaluate(() => {
+    const node = document.querySelector('[aria-label="Page prompt progress"]');
+    Object.assign(window, {
+      originalPromptProgress: node,
+      promptProgressRemovals: 0,
+    });
+    new MutationObserver(() => {
+      const state = window as unknown as {
+        originalPromptProgress: Element;
+        promptProgressRemovals: number;
+      };
+      if (!document.contains(state.originalPromptProgress))
+        state.promptProgressRemovals++;
+    }).observe(document.querySelector("main")!, {
+      subtree: true,
+      childList: true,
+    });
+  });
+  const top = await progress.evaluate(
+    (element) => element.getBoundingClientRect().top,
+  );
+  const initialPolls = polls;
+  await expect.poll(() => polls).toBeGreaterThan(initialPolls);
+  await page.waitForTimeout(200);
+  await expect(progress).toBeVisible();
+  expect(
+    await progress.evaluate((element) => element.getBoundingClientRect().top),
+  ).toBe(top);
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { promptProgressRemovals: number })
+          .promptProgressRemovals,
+    ),
+  ).toBe(0);
+  failNext = true;
+  await expect(page.getByRole("alert")).toContainText(
+    "Temporary status connection failure",
+    { timeout: 10000 },
+  );
+  await expect(progress).toBeVisible();
+  finish = true;
+  await expect(
+    page.getByRole("article", { name: "Page prompt 1", exact: true }),
+  ).toBeVisible({ timeout: 10000 });
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(progress).toHaveCount(0);
+});
+
+test("page prompts keep recovering automatically and can be stopped during a retry", async ({
+  page,
+}) => {
+  await fakeStreams(page);
+  await fixtures(page);
+  let response: StoryPagePrompts = {
+    status: "running",
+    phase: "repairing_scene",
+    settings: {
+      color: "color",
+      reading: "rtl",
+      aspect: "2:3",
+      panels_per_page: 4,
+    },
+    stale: false,
+    pages: [],
+    warnings: [],
+    scenes_total: 3,
+    scenes_done: 0,
+    message: "Repairing the current scene's storyboard automatically.",
+  };
+  const actions: string[] = [];
+  await page.route("**/api/project/atlas/page-prompts", async (route) => {
+    if (route.request().method() === "POST") {
+      actions.push(route.request().postDataJSON().action);
+      response = {
+        ...response,
+        status: "stopped",
+        phase: "stopped",
+        retry_at: undefined,
+        message: "Paused. Completed scenes are saved.",
+      };
+    }
+    await route.fulfill({ json: response });
+  });
+  await page.goto("/#view=page-prompts&project=atlas");
+  const progress = page.getByRole("region", { name: "Page prompt progress" });
+  const stop = page.getByRole("button", {
+    name: "Stop after current scene",
+    exact: true,
+  });
+  await expect(
+    page.getByText("Repairing scene", { exact: true }),
+  ).toBeVisible();
+  await expect(progress).toBeVisible();
+  await expect(stop).toBeEnabled();
+  response = {
+    ...response,
+    phase: "simplifying_scene",
+    message: "Trying a simpler scene-matched adaptation automatically.",
+  };
+  await expect(
+    page.getByText("Simplifying scene", { exact: true }),
+  ).toBeVisible({
+    timeout: 10000,
+  });
+  await expect(progress).toBeVisible();
+  response = {
+    ...response,
+    phase: "waiting_for_provider",
+    retry_count: 1,
+    retry_at: Math.floor(Date.now() / 1000) + 30,
+    message: "The provider is temporarily busy. Waiting before retrying.",
+  };
+  await expect(
+    page.getByText("Waiting for provider", { exact: true }),
+  ).toBeVisible({ timeout: 10000 });
+  await expect(page.getByText(/Automatic retry 1 scheduled for/)).toBeVisible();
+  await expect(progress).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByText("Prompts ready", { exact: true })).toHaveCount(0);
+  const completed: StoryPagePrompts["pages"][number] = {
+    number: 1,
+    chapter: 1,
+    scene: 1,
+    prompt: "A cinematic page at the archive, focused on Mira's expression.",
+    adaptation: { approach: "scene_matched", note: "" },
+    recovery: {
+      method: "minimal_storyboard",
+      attempts: 3,
+      reasons: ["The first storyboard could not be validated."],
+    },
+    layout: {
+      tiers: 1,
+      boxes: [{ panel: 1, x: 0, y: 0, w: 1, h: 1, position: "full page" }],
+    },
+    references: [],
+  };
+  response = {
+    ...response,
+    phase: "adapting_scene",
+    retry_at: undefined,
+    retry_count: undefined,
+    scenes_done: 2,
+    recovered_scenes: 2,
+    pages: [
+      completed,
+      {
+        ...completed,
+        number: 2,
+        scene: 2,
+        recovery: { method: "schema_repair", attempts: 1, reasons: [] },
+      },
+    ],
+    message: "Saved the adapted scenes. Continuing with scene 3.",
+  };
+  const firstPage = page.getByRole("article", {
+    name: "Page prompt 1",
+    exact: true,
+  });
+  await expect(firstPage).toBeVisible({ timeout: 10000 });
+  await expect(firstPage.getByText("Simplified adaptation")).toBeVisible();
+  await expect(
+    page
+      .getByRole("article", { name: "Page prompt 2", exact: true })
+      .getByText("Simplified adaptation"),
+  ).toHaveCount(0);
+  await expect(
+    page.getByText(/2 scenes recovered automatically/),
+  ).toBeVisible();
+  await expect(page.getByText(/Automatic retry 1 scheduled for/)).toHaveCount(
+    0,
+  );
+  await expect(page.getByText("Prompts ready", { exact: true })).toHaveCount(0);
+  response = {
+    ...response,
+    phase: "retrying_scene",
+    retry_count: 2,
+    retry_at: Math.floor(Date.now() / 1000) + 30,
+    message: "Retrying scene 3 automatically. Saved scenes are kept.",
+  };
+  await expect(page.getByText("Retrying scene", { exact: true })).toBeVisible({
+    timeout: 10000,
+  });
+  await stop.click();
+  await expect(
+    page.getByRole("button", { name: "Resume page prompts", exact: true }),
+  ).toBeVisible();
+  await expect(firstPage).toBeVisible();
+  await expect(page.getByText(/Automatic retry 2 scheduled for/)).toHaveCount(
+    0,
+  );
+  expect(actions).toEqual(["stop"]);
+});
+
+test("a late status read cannot overwrite the stop response", async ({
+  page,
+}) => {
+  await fakeStreams(page);
+  await fixtures(page);
+  const state = {
+    status: "running",
+    settings: {
+      color: "color",
+      reading: "rtl",
+      aspect: "2:3",
+      panels_per_page: 4,
+    },
+    stale: false,
+    has_saved_data: true,
+    pages: [],
+    warnings: [],
+    scenes_total: 2,
+    scenes_done: 0,
+  };
+  let reads = 0,
+    stopped = false;
+  await page.route("**/api/project/atlas/page-prompts", async (route) => {
+    if (route.request().method() === "POST") {
+      stopped = true;
+      await route.fulfill({
+        json: {
+          ...state,
+          status: "stopped",
+          message: "Stopped before the first scene finished.",
+        },
+      });
+      return;
+    }
+    reads++;
+    const snapshot = { ...state };
+    if (reads > 1) await new Promise((resolve) => setTimeout(resolve, 1000));
+    await route.fulfill({ json: stopped ? snapshot : state });
+  });
+  await page.goto("/#view=page-prompts&project=atlas");
+  await expect(
+    page.getByRole("button", { name: "Stop after current scene", exact: true }),
+  ).toBeVisible();
+  const initialReads = reads;
+  await expect.poll(() => reads).toBeGreaterThan(initialReads);
+  await page
+    .getByRole("button", { name: "Stop after current scene", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Resume page prompts", exact: true }),
+  ).toBeVisible();
+  await page.waitForTimeout(1300);
+  await expect(
+    page.getByRole("button", { name: "Resume page prompts", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Stop after current scene", exact: true }),
+  ).toHaveCount(0);
+});
+
+test("page prompts can use Groq without switching the story writer", async ({
+  page,
+}) => {
+  await fakeStreams(page);
+  const settings = {
+    color: "color",
+    reading: "rtl",
+    aspect: "2:3",
+    panels_per_page: 4,
+  };
+  let result = {
+    status: "idle",
+    settings,
+    stale: false,
+    pages: [],
+    warnings: [],
+  };
+  await fixtures(page, { "/api/project/atlas/page-prompts": result });
+  const mutations: { path: string; body: unknown }[] = [];
+  await page.route("**/api/project/atlas/page-prompts", async (route) => {
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON();
+      mutations.push({ path: new URL(route.request().url()).pathname, body });
+      result = { ...result, status: "running", settings: body.settings };
+    }
+    await route.fulfill({ json: result });
+  });
+  let writerSwitches = 0;
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/api/models/switch"
+    )
+      writerSwitches++;
+  });
+  await page.goto("/#view=page-prompts&project=atlas");
+  await page.getByLabel("Prompt model", { exact: true }).selectOption("groq");
+  await page
+    .getByRole("button", { name: "Generate whole story prompts", exact: true })
+    .click();
+  await expect(page.getByLabel("Prompt model", { exact: true })).toHaveValue(
+    "groq",
+  );
+  await expect(page.getByLabel("Prompt model", { exact: true })).toBeDisabled();
+  expect(mutations).toEqual([
+    {
+      path: "/api/project/atlas/page-prompts",
+      body: {
+        action: "start",
+        settings: { ...settings, model_backend: "groq" },
+      },
+    },
+  ]);
+  expect(writerSwitches).toBe(0);
 });

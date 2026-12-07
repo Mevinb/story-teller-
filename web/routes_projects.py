@@ -12,6 +12,7 @@ from flask import request, jsonify, Response
 import config
 import logger as sys_logger
 from pipeline.orchestrator import normalize_project_name
+from pipeline.project_lock import ProjectBusy, project_guard
 
 logger = sys_logger.get_logger("api")
 
@@ -90,7 +91,7 @@ def register(app, server):
         try:
             # Check and initialize under the shared operation lock so two
             # simultaneous requests cannot both reset the same project.
-            with server._generation_lock:
+            with server._generation_lock, project_guard(config.PROJECTS_DIR, project_name):
                 state_path = os.path.join(config.PROJECTS_DIR, project_name, "state.json")
                 if os.path.exists(os.path.dirname(state_path)):
                     return jsonify({
@@ -102,7 +103,11 @@ def register(app, server):
                     title=title, genre=genre, premise=premise,
                     characters=characters, themes=themes, setting=setting,
                 )
+                from pipeline import manga_library
+                manga_library.publish_generated(os.path.dirname(state_path))
             return jsonify({"status": "ok", "project": project_name, "state": state})
+        except ProjectBusy as e:
+            return jsonify({"status": "error", "error": str(e)}), 409
         except Exception as e:
             return jsonify({"status": "error", "error": str(e)}), 500
 

@@ -13,6 +13,7 @@ import random
 import re
 import tempfile
 import threading
+import activity
 
 from pipeline.image_prompts import ADULT_SAFETY, SAFETY, adult_content, digest
 
@@ -359,8 +360,11 @@ def analyze_reference(data, mime, mode=None):
     return analyze_image(data, mime_type=mime, mode=mode).to_dict()
 
 
-def set_reference(project_dir, name, data, mode=None):
-    """Store a character reference image and fill identity from vision analysis when possible."""
+def set_reference(project_dir, name, data, mode=None, analyze=True):
+    """Store a character reference image and fill identity from vision analysis when possible.
+
+    ``analyze=False`` only stores the image; identity fields are then left to the caller.
+    """
     if not valid_name(name):
         raise ValueError("Invalid character name")
     if not data or len(data) > MAX_REFERENCE_BYTES:
@@ -372,7 +376,7 @@ def set_reference(project_dir, name, data, mode=None):
     warning = ""
     analysis = None
     try:
-        analysis = analyze_reference(data, mime, mode)
+        analysis = analyze_reference(data, mime, mode) if analyze else None
     except Exception as exc:
         warning = f"Image saved, but automatic analysis failed: {str(exc)[:200]}. Fill identity fields manually."
     with _LOCK:
@@ -571,7 +575,8 @@ def _roster_text(cast):
     return "\n".join(lines) or "- (no named cast)"
 
 
-def _storyboard_scene(model, title, index, total, scene_text, cast, style, previous_wardrobe, note=None, adult=False):
+def storyboard_request(title, index, total, scene_text, cast, style, previous_wardrobe, note=None, adult=False):
+    """The exact (system, prompt) pair sent to a storyboard model for one scene."""
     content = ADULT_SAFETY if adult else SAFETY
     system = SYSTEM.replace("{panels}", str(style["panels_per_page"])).replace("{content}", content)
     note = note or {}
@@ -586,10 +591,16 @@ def _storyboard_scene(model, title, index, total, scene_text, cast, style, previ
            if previous_wardrobe else "")
         + f"\nSCENE PROSE DATA:\n{scene_text}"
     )
+    return system, prompt
+
+
+def _storyboard_scene(model, title, index, total, scene_text, cast, style, previous_wardrobe, note=None, adult=False):
+    system, prompt = storyboard_request(title, index, total, scene_text, cast, style, previous_wardrobe, note, adult)
     response = model.generate(prompt=prompt, system=system, max_tokens=3500)
     return clean_scene(response.as_json(), list(cast))
 
 
+@activity.tracked("manga", "Manga storyboard", directory=True)
 def generate(project_dir, text, model, force=False, scene=None, outline=None):
     """Storyboard a chapter. ``scene`` regenerates one scene index and keeps the rest.
 
@@ -619,6 +630,7 @@ def generate(project_dir, text, model, force=False, scene=None, outline=None):
             targets = [scene] if scene is not None else range(len(chunks))
             scenes = list(prior) if scene is not None else []
             for i in targets:
+                activity.progress(f"Storyboarding scene {i + 1} of {len(chunks)}", details={"scene": i + 1, "scenes": len(chunks)})
                 previous = scenes[i - 1]["wardrobe"] if i > 0 and len(scenes) >= i else {}
                 result = _storyboard_scene(model, title, i, len(chunks), chunks[i], cast, style, previous, notes[i], adult)
                 entry = {"index": i, "excerpt": _text(chunks[i], 220), **result}

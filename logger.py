@@ -9,6 +9,7 @@ import sys
 import time
 import json
 import logging
+from collections import deque
 from logging.handlers import RotatingFileHandler
 from typing import Any, Dict, Optional
 
@@ -70,6 +71,9 @@ def init_logging(level: int = logging.INFO) -> None:
 
     root = logging.getLogger()
     root.setLevel(level)
+    from activity import ActivityHandler
+    if not any(isinstance(handler, ActivityHandler) for handler in root.handlers):
+        root.addHandler(ActivityHandler(level=level))
 
     formatter = PlainFormatter()
 
@@ -196,12 +200,9 @@ def read_recent_logs(log_type: str = "app", max_lines: int = 200, filter_query: 
 
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
-
-        if filter_query:
             q = filter_query.lower()
-            lines = [line for line in lines if q in line.lower()]
-
-        return [line.rstrip() for line in lines[-max_lines:]]
+            lines = deque((line.rstrip() for line in f if not q or q in line.lower()), maxlen=min(2000, max(1, max_lines)))
+        from activity import redact
+        return [redact(line) for line in lines]
     except Exception as e:
         return [f"Failed to read log {path}: {e}"]

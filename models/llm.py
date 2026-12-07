@@ -6,10 +6,12 @@ and direct in-process llama_cpp_python with full GPU offload, Flash Attention, a
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 from typing import Optional
 
 import config
@@ -94,7 +96,7 @@ def list_gguf_models() -> list[str]:
         if os.path.isdir(base):
             for root, _, files in os.walk(base):
                 for name in files:
-                    if name.lower().endswith(".gguf"):
+                    if name.lower().endswith(".gguf") and os.path.isfile(os.path.join(root, name)):
                         models.append(to_model_id(os.path.join(root, name)))
 
     configured = resolve_model_path(config.LLAMA_MODEL_PATH)
@@ -106,6 +108,10 @@ def list_gguf_models() -> list[str]:
 
 class LlamaServerUnreachable(ConnectionError):
     """llama-server could not be contacted (safe to fall back in-process)."""
+
+
+class LocalModelNotReadyError(RuntimeError):
+    """A reachable local server cannot serve its configured model; do not load a duplicate."""
 
 
 class LlamaCPP(LLMInterface):
@@ -401,6 +407,93 @@ class LlamaCPP(LLMInterface):
             payload["response_format"] = response_format
         return payload
 
+    def prepare_for_generation(self, on_status=None, should_cancel=None):
+        """Check the actual model, rather than mistaking a healthy router for ready weights.
+
+        Router loading is requested through its asynchronous management endpoint,
+        then polled with short timeouts so Stop works before any scene tokens exist.
+        Dedicated servers and older servers without router metadata keep their
+        existing generation behavior.
+        """
+        model_id = self.model.removesuffix(".gguf")
+
+        def check_cancel():
+            self._raise_if_cancelled()
+            if should_cancel and should_cancel():
+                from pipeline.errors import PipelineCancelledError
+                raise PipelineCancelledError("Stopped while waiting for the local model")
+
+        def report(phase, message, **details):
+            if on_status:
+                on_status(phase, message, model=model_id, **details)
+
+        def fetch(path, body=None):
+            request = urllib.request.Request(self.server_url + path,
+                                             data=json.dumps(body).encode() if body is not None else None,
+                                             headers={"Content-Type": "application/json"} if body is not None else {})
+            with urllib.request.urlopen(request, timeout=3) as response:
+                return json.loads(response.read() or b"{}")
+
+        check_cancel()
+        report("initializing_model", f"Checking local model {model_id}…")
+        try:
+            properties = fetch("/props")
+        except (urllib.error.URLError, TimeoutError, ValueError):
+            # A missing router-management API is normal for other compatible servers.
+            return
+        if properties.get("role") != "router":
+            return
+        started = time.monotonic()
+        requested = False
+        while True:
+            check_cancel()
+            try:
+                candidates = fetch("/models").get("data", [])
+            except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+                raise LocalModelNotReadyError(f"Could not check local model {model_id}. Check llama-server at {self.server_url}, then resume.") from exc
+            selected = next((item for item in candidates if item.get("id") == model_id or model_id in (item.get("aliases") or [])), None)
+            if selected is None:
+                raise LocalModelNotReadyError(f"Local model {model_id} is not listed by llama-server. Check its preset name and GGUF path, then resume.")
+            state = selected.get("status") or {}
+            value = state.get("value", "unknown")
+            if value in ("loaded", "sleeping"):
+                report("model_ready", f"Local model {model_id} is ready.", model_state=value)
+                return
+            # On a local router a preset without a real weight binding starts
+            # another empty router and remains 'loading' forever.
+            host = urllib.parse.urlparse(self.server_url).hostname
+            args = state.get("args") or []
+            preset = state.get("preset") or ""
+            bound = any(arg in ("-m", "--model", "-hf", "--hf-repo", "--model-url") or
+                        str(arg).startswith(("--model=", "--hf-repo=", "--model-url=")) for arg in args)
+            bound = bound or bool(re.search(r"(?m)^\s*(?:model|hf-repo|model-url)\s*=\s*\S+", preset))
+            if host in ("localhost", "127.0.0.1", "::1") and selected.get("source") == "preset" and not bound:
+                if not os.path.isfile(self.model_path):
+                    target = os.path.realpath(self.model_path)
+                    raise LocalModelNotReadyError(f"Local model weights are missing: {target}. Restore the GGUF file and set its model path in the {model_id} llama-server preset, then resume.")
+                raise LocalModelNotReadyError(f"The {model_id} llama-server preset has no model file configured. Set model = {self.model_path} in the preset, then resume after the server is ready.")
+            if state.get("failed"):
+                raise LocalModelNotReadyError(f"Local model {model_id} failed to load (exit code {state.get('exit_code', 'unknown')}). Check llama-server diagnostics for the model path or GPU-memory error, then resume.")
+            elapsed = time.monotonic() - started
+            if elapsed >= self._SERVER_LOAD_WAIT:
+                raise LocalModelNotReadyError(f"Local model {model_id} is still {value} after {int(self._SERVER_LOAD_WAIT)} seconds. Check llama-server diagnostics and its GGUF path, then resume when it is ready.")
+            report("waiting_for_model", f"Waiting for local model {model_id} to load ({int(elapsed)}s)…",
+                   model_state=value, wait_seconds=round(elapsed, 1))
+            if value in ("unloaded", "downloaded") and not requested:
+                try:
+                    fetch("/models/load", {"model": model_id})
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 400:  # Another request may have started the same load.
+                        raise LocalModelNotReadyError(f"Could not start local model {model_id}. Check llama-server diagnostics, then resume.") from exc
+                    exc.close()
+                except (urllib.error.URLError, TimeoutError) as exc:
+                    raise LocalModelNotReadyError(f"Local model {model_id} did not acknowledge loading. Check llama-server diagnostics, then resume.") from exc
+                requested = True
+            end = time.monotonic() + 1
+            while time.monotonic() < end:
+                check_cancel()
+                time.sleep(min(0.1, max(0, end - time.monotonic())))
+
     def _open_server_stream(self, payload: dict):
         """POST to llama-server and return the open streaming response.
 
@@ -432,6 +525,8 @@ class LlamaCPP(LLMInterface):
                     continue
                 raise
             except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+                if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError):
+                    raise LocalModelNotReadyError(f"Local model {self.model} did not respond before the server timeout. Check llama-server loading and queue diagnostics, then resume.") from e
                 self._mark_server_down()
                 raise LlamaServerUnreachable(f"llama-server at {self.server_url} is unreachable: {e}") from e
 

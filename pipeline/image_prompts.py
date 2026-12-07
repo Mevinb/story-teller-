@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 import threading
+import activity
 
 _LOCK = threading.RLock()
 _ACTIVE = set()
@@ -129,6 +130,42 @@ def fail(project_dir, text, error):
     _save(project_dir, text, value)
 
 
+def request(text, genre=""):
+    """The exact (system, prompt) pair sent to the scene-prompt model."""
+    # Evenly sample long stories so highlights can come from the beginning, middle or end.
+    if len(text) > 36000:
+        spans = [text[:12000], text[len(text)//2-6000:len(text)//2+6000], text[-12000:]]
+        prose = '\n\n[Separate excerpt from the same story]\n\n'.join(spans)
+    else:
+        prose = text
+    content = ADULT_SAFETY if adult_content(genre, text) else SAFETY
+    return SYSTEM.replace("{content}", content), 'STORY DATA:\n' + prose
+
+
+def highlights_from(data):
+    """Validate model output and attach character reference labels; raise ValueError when unusable."""
+    highlights = data.get('highlights') if isinstance(data, dict) else None
+    if not isinstance(highlights, list) or not 1 <= len(highlights) <= 3:
+        raise ValueError('The model did not return 1–3 scene prompts.')
+    names = []
+    for h in highlights:
+        if not isinstance(h, dict) or any(not isinstance(h.get(k), str) or not h[k].strip() for k in ('title', 'context', 'prompt')):
+            raise ValueError('Incomplete scene prompt returned by the model.')
+        if not isinstance(h.get('characters'), list) or any(not isinstance(n, str) or not n.strip() for n in h['characters']):
+            raise ValueError('Invalid character reference list.')
+        for n in h['characters']:
+            if n not in names:
+                names.append(n)
+    refs = {n: f'Reference {i+1}: {n}' for i, n in enumerate(names)}
+    for h in highlights:
+        h['references'] = [refs[n] for n in dict.fromkeys(h['characters'])]
+        if h['references']:
+            h['prompt'] = ('Use the attached character references: ' + '; '.join(h['references']) +
+                '. Preserve each corresponding character’s face and defining appearance; use the scene clothing and pose described below.\n\n' + h['prompt'].strip())
+    return highlights
+
+
+@activity.tracked("page-prompts", "Scene image prompts", directory=True)
 def generate(project_dir, text, model, force=False, genre=""):
     # Serialize calls, including local-model use; atomic writes retain prior successful output.
     with _LOCK:
@@ -139,35 +176,9 @@ def generate(project_dir, text, model, force=False, genre=""):
         _save(project_dir, text, value)
         _ACTIVE.add(_path(project_dir, text))
         try:
-            # Evenly sample long stories so highlights can come from the beginning, middle or end.
-            if len(text) > 36000:
-                spans = [text[:12000], text[len(text)//2-6000:len(text)//2+6000], text[-12000:]]
-                prose = '\n\n[Separate excerpt from the same story]\n\n'.join(spans)
-            else:
-                prose = text
-            content = ADULT_SAFETY if adult_content(genre, text) else SAFETY
-            response = model.generate(prompt='STORY DATA:\n' + prose, system=SYSTEM.replace("{content}", content),
-                                      max_tokens=2400)
-            data = response.as_json()
-            highlights = data.get('highlights') if isinstance(data, dict) else None
-            if not isinstance(highlights, list) or not 1 <= len(highlights) <= 3:
-                raise ValueError('The model did not return 1–3 scene prompts.')
-            names = []
-            for h in highlights:
-                if not isinstance(h, dict) or any(not isinstance(h.get(k), str) or not h[k].strip() for k in ('title', 'context', 'prompt')):
-                    raise ValueError('Incomplete scene prompt returned by the model.')
-                if not isinstance(h.get('characters'), list) or any(not isinstance(n, str) or not n.strip() for n in h['characters']):
-                    raise ValueError('Invalid character reference list.')
-                for n in h['characters']:
-                    if n not in names:
-                        names.append(n)
-            refs = {n: f'Reference {i+1}: {n}' for i, n in enumerate(names)}
-            for h in highlights:
-                h['references'] = [refs[n] for n in dict.fromkeys(h['characters'])]
-                if h['references']:
-                    h['prompt'] = ('Use the attached character references: ' + '; '.join(h['references']) +
-                        '. Preserve each corresponding character’s face and defining appearance; use the scene clothing and pose described below.\n\n' + h['prompt'].strip())
-            value.update(status='ready', highlights=highlights)
+            system, prompt = request(text, genre)
+            response = model.generate(prompt=prompt, system=system, max_tokens=2400)
+            value.update(status='ready', highlights=highlights_from(response.as_json()))
         except Exception as exc:
             value.update(status='failed', error=str(exc)[:300])
         _ACTIVE.discard(_path(project_dir, text))

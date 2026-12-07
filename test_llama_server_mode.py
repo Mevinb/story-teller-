@@ -1,11 +1,13 @@
 """llama-server integration: health caching, cancellation, fallback policy, JSON grammar."""
 import json
 import threading
+import tempfile
+from pathlib import Path
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import PropertyMock, patch
 
-from models.llm import LlamaCPP
+from models.llm import LlamaCPP, LocalModelNotReadyError, list_gguf_models
 from pipeline.errors import PipelineCancelledError
 
 
@@ -17,6 +19,8 @@ class FakeLlamaServer:
         self.chunks = ["Once ", "upon ", "a time."]
         self.reject_response_format = False
         self.abort_after_first_chunk = False
+        self.router_models = None
+        self.load_requests = []
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -25,7 +29,13 @@ class FakeLlamaServer:
 
             def do_GET(self):
                 fake.health_hits += 1
-                body = json.dumps({"status": "ok" if fake.health_status == 200 else "loading"}).encode()
+                if fake.router_models is not None and self.path == "/props":
+                    data = {"role": "router"}
+                elif fake.router_models is not None and self.path == "/models":
+                    data = {"data": fake.router_models}
+                else:
+                    data = {"status": "ok" if fake.health_status == 200 else "loading"}
+                body = json.dumps(data).encode()
                 self.send_response(fake.health_status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -33,6 +43,13 @@ class FakeLlamaServer:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path == "/models/load":
+                    fake.load_requests.append(body)
+                    fake.router_models[0]["status"]["value"] = "loaded"
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"success":true}')
+                    return
                 fake.bodies.append(body)
                 if fake.reject_response_format and "response_format" in body:
                     self.send_response(400)
@@ -153,6 +170,63 @@ class LlamaServerModeTests(unittest.TestCase):
         LlamaCPP._SERVER_HEALTH.clear()
         self.server.health_status = 500
         self.assertEqual(LlamaCPP(model_path="test.gguf", server_url=self.server.url).get_name(), name)
+
+    def test_router_missing_weights_fails_before_dispatching_inference(self):
+        self.server.router_models = [{"id": self.model.model.removesuffix(".gguf"), "source": "preset",
+                                      "status": {"value": "loading", "args": ["llama-server", "--alias", "test"]}}]
+        with self.assertRaisesRegex(LocalModelNotReadyError, "Local model weights are missing"):
+            self.model.prepare_for_generation()
+        self.assertEqual(self.server.bodies, [])
+        self.assertEqual(self.server.load_requests, [])
+        self.llm_mock.assert_not_called()
+
+    def test_router_preparation_loads_asynchronously_and_reports_readiness(self):
+        self.server.router_models = [{"id": self.model.model.removesuffix(".gguf"), "source": "preset",
+                                      "status": {"value": "unloaded", "args": ["llama-server", "--model", "/server/model.gguf"]}}]
+        reports = []
+        self.model.prepare_for_generation(on_status=lambda phase, message, **details: reports.append((phase, details)))
+        self.assertEqual(self.server.load_requests, [{"model": self.model.model.removesuffix(".gguf")}])
+        self.assertIn("waiting_for_model", [phase for phase, _ in reports])
+        self.assertEqual(reports[-1][0], "model_ready")
+        self.assertEqual(self.server.bodies, [])
+
+    def test_stop_interrupts_router_loading_before_inference(self):
+        self.server.router_models = [{"id": self.model.model.removesuffix(".gguf"), "source": "preset",
+                                      "status": {"value": "loading", "args": ["llama-server", "--model", "/server/model.gguf"]}}]
+        stop = threading.Event()
+
+        def on_status(phase, message, **details):
+            if phase == "waiting_for_model":
+                stop.set()
+
+        with self.assertRaises(PipelineCancelledError):
+            self.model.prepare_for_generation(on_status=on_status, should_cancel=stop.is_set)
+        self.assertEqual(self.server.bodies, [])
+        self.llm_mock.assert_not_called()
+
+    def test_router_loading_timeout_is_actionable_without_fallback(self):
+        self.server.router_models = [{"id": self.model.model.removesuffix(".gguf"), "source": "preset",
+                                      "status": {"value": "loading", "args": ["llama-server", "--model", "/server/model.gguf"]}}]
+        self.model._SERVER_LOAD_WAIT = 0
+        with self.assertRaisesRegex(LocalModelNotReadyError, "still loading"):
+            self.model.prepare_for_generation()
+        self.llm_mock.assert_not_called()
+
+    def test_server_read_timeout_does_not_start_a_second_model(self):
+        with patch("models.llm.urllib.request.urlopen", side_effect=TimeoutError("no response")):
+            with self.assertRaisesRegex(LocalModelNotReadyError, "server timeout"):
+                self.model._open_server_stream({"messages": []})
+        self.llm_mock.assert_not_called()
+
+    def test_model_inventory_omits_broken_symlinks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "valid.gguf").write_bytes(b"weight fixture")
+            (root / "missing.gguf").symlink_to(root / "absent.gguf")
+            with patch("models.llm._model_scan_dirs", return_value=[directory]), \
+                    patch("models.llm.config.LLAMA_MODELS_DIR", directory), \
+                    patch("models.llm.config.LLAMA_MODEL_PATH", str(root / "missing.gguf")):
+                self.assertEqual(list_gguf_models(), ["valid.gguf"])
 
 
 if __name__ == "__main__":

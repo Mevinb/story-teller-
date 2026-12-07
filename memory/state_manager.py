@@ -23,7 +23,10 @@ import tempfile
 from datetime import datetime
 from typing import Optional, Callable
 from copy import deepcopy
+from contextlib import contextmanager
 import threading
+
+from pipeline.project_lock import state_guard
 
 try:
     from rapidfuzz import fuzz as _fuzz
@@ -351,10 +354,13 @@ class StateManager:
         self._lock = threading.RLock()
         self._state: Optional[dict] = None
 
-    def _project_lock(self) -> threading.RLock:
+    @contextmanager
+    def _project_lock(self):
         key = os.path.abspath(self.project_dir)
         with self._PROJECT_LOCKS_GUARD:
-            return self._PROJECT_LOCKS.setdefault(key, threading.RLock())
+            lock = self._PROJECT_LOCKS.setdefault(key, threading.RLock())
+        with lock, state_guard(self.project_dir):
+            yield
 
     # ─── Core I/O ────────────────────────────────────────────────────
 
@@ -689,7 +695,7 @@ class StateManager:
         All mutations go through transition methods so writes stay atomic
         and are recorded in the change history.
         """
-        with self._lock:
+        with self._project_lock(), self._lock:
             self._ensure_loaded_locked()
             return deepcopy(self._state)
 

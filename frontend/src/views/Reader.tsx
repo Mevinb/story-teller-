@@ -239,7 +239,7 @@ export function Reader({
                           Edit chapter
                         </button>
                         <button onClick={() => onManga(number)}>
-                          Manga pages
+                          Make chapter manga
                         </button>
                       </>
                     )}

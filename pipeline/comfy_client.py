@@ -90,11 +90,25 @@ def reachable():
         return False
 
 
-def start_local(log_path, wait=300):
+def can_start_local():
+    """Whether the configured server can be launched here, without probing or starting it."""
+    try:
+        parsed = urllib.parse.urlparse(base_url())
+        if parsed.port is not None and parsed.port < 1:
+            return False
+        launcher = config.COMFYUI_LAUNCHER
+        return (parsed.hostname in ("127.0.0.1", "localhost", "::1")
+                and bool(launcher) and os.path.isfile(launcher) and os.access(launcher, os.X_OK))
+    except (OSError, ValueError, ComfyError):
+        return False
+
+
+def start_local(log_path, wait=300, launch_args=()):
     """Launch ComfyUI with COMFYUI_LAUNCHER when COMFYUI_URL is on this machine and offline.
 
     Returns True when it was started, False when it was already running. The process gets its
-    own session so it keeps running if Story Teller restarts.
+    own session so it keeps running if Story Teller restarts. Optional ``launch_args`` are
+    passed directly to the launcher as arguments, without a shell.
     """
     parsed = urllib.parse.urlparse(base_url())
     with _START_LOCK:
@@ -109,7 +123,7 @@ def start_local(log_path, wait=300):
                              "executable file. Start ComfyUI yourself or set COMFYUI_LAUNCHER.")
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         with open(log_path, "ab") as log:
-            process = subprocess.Popen([launcher, "--port", str(parsed.port or 80)], stdout=log, stderr=subprocess.STDOUT,
+            process = subprocess.Popen([launcher, "--port", str(parsed.port or 80), *launch_args], stdout=log, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL, start_new_session=True)
         deadline = time.time() + wait
         while time.time() < deadline:
